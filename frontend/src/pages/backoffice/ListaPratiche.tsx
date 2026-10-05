@@ -168,6 +168,7 @@ export default function ListaPratiche() {
   const [contrattoInput, setContrattoInput] = useState(searchParams.get('contratto_grenke') ?? '');
   const [decisione, setDecisione] = useState(searchParams.get('decisione') ?? '');
   const [rischioSilenzio, setRischioSilenzio] = useState(searchParams.get('rischio_silenzio') === 'true');
+  const [daIncassare, setDaIncassare] = useState(searchParams.get('da_incassare') === 'true');
 
   /* --- Table state --- */
   const [sortBy, setSortBy] = useState(searchParams.get('sortBy') ?? 'updated_at');
@@ -214,9 +215,10 @@ export default function ListaPratiche() {
       if (contratto.trim()) params.set('contratto_grenke', contratto.trim());
       if (decisione) params.set('decisione', decisione);
       if (rischioSilenzio) params.set('rischio_silenzio', 'true');
+      if (daIncassare) params.set('da_incassare', 'true');
       return params.toString();
     },
-    [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, page, sortBy, sortOrder],
+    [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare, page, sortBy, sortOrder],
   );
 
   /* --- Fetch pratiche --- */
@@ -303,11 +305,12 @@ export default function ListaPratiche() {
     if (contratto.trim()) params.set('contratto_grenke', contratto.trim());
     if (decisione) params.set('decisione', decisione);
     if (rischioSilenzio) params.set('rischio_silenzio', 'true');
+    if (daIncassare) params.set('da_incassare', 'true');
     if (page > 1) params.set('page', String(page));
     if (sortBy !== 'updated_at') params.set('sortBy', sortBy);
     if (sortOrder !== 'desc') params.set('sortOrder', sortOrder);
     setSearchParams(params, { replace: true });
-  }, [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, page, sortBy, sortOrder, setSearchParams]);
+  }, [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare, page, sortBy, sortOrder, setSearchParams]);
 
   /* --- Handlers --- */
   function handleFilter() {
@@ -329,6 +332,7 @@ export default function ListaPratiche() {
     setContrattoInput('');
     setDecisione('');
     setRischioSilenzio(false);
+    setDaIncassare(false);
     setSortBy('updated_at');
     setSortOrder('desc');
     setPage(1);
@@ -456,7 +460,7 @@ export default function ListaPratiche() {
   // Cambiare filtro cambia l'insieme: una selezione "tutte" non vale piu'.
   useEffect(() => {
     setSelezioneEstesa(false);
-  }, [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio]);
+  }, [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare]);
 
   /** Estende la selezione a tutte le pratiche del filtro, non solo alla pagina. */
   async function selezionaTutteDelFiltro() {
@@ -653,6 +657,21 @@ export default function ListaPratiche() {
                 className="w-4 h-4 rounded border-border text-flex focus:ring-flex/30"
               />
               <span className="text-sm text-graphite">Rischio silenzio</span>
+            </label>
+          </div>
+
+          {/* Da incassare: gli stessi stati che la dashboard conta nel riquadro
+              della scadenza Grenke, cosi' il collegamento da li' porta davvero
+              a quelle pratiche. */}
+          <div className="flex items-end pb-1">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={daIncassare}
+                onChange={(e) => setDaIncassare(e.target.checked)}
+                className="w-4 h-4 rounded border-border text-flex focus:ring-flex/30"
+              />
+              <span className="text-sm text-graphite">Da incassare</span>
             </label>
           </div>
         </div>

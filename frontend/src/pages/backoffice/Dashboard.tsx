@@ -299,7 +299,14 @@ export default function Dashboard() {
 
               {(grenke.da_incassare ?? 0) > 0 && (
                 <Link
-                  to="/backoffice/pratiche?stato=DECISIONE_RIACQUISTO"
+                  // Stessi stati e stessa data del riquadro: senza il
+                  // vincolo di data la lista mostrerebbe anche le pratiche di
+                  // altre scadenze, che qui non sono contate.
+                  to={`/backoffice/pratiche?da_incassare=true${
+                    grenke.data_scadenza_contratti
+                      ? `&data_scadenza_from=${grenke.data_scadenza_contratti.slice(0, 10)}&data_scadenza_to=${grenke.data_scadenza_contratti.slice(0, 10)}`
+                      : ''
+                  }`}
                   className={`inline-block mt-4 text-sm font-medium underline ${tono.testo}`}
                 >
                   Vedi le pratiche da incassare

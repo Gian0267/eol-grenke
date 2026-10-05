@@ -31,6 +31,19 @@ function diffDays(a: Date, b: Date): number {
  * La decisione considerata e' l'ULTIMA presa, non una qualsiasi: un cliente che
  * cambia idea non deve comparire sotto entrambe le scelte.
  */
+/**
+ * Pratiche con una decisione di acquisto ma senza il pagamento: sono le stesse
+ * che il riquadro "scadenza Grenke" della dashboard conta come da incassare.
+ * Se le due liste divergono, chi clicca dal riquadro trova una pagina vuota —
+ * ed e' successo: il collegamento filtrava il solo DECISIONE_RIACQUISTO, stato
+ * in cui non si trovava nessuna delle dieci pratiche contate.
+ */
+export const STATI_DA_INCASSARE = [
+  'DECISIONE_RIACQUISTO',
+  'DECISIONE_RIACQUISTO_IN_CORSO',
+  'RIACQUISTO_IN_ATTESA_CHIAMATA',
+];
+
 async function restringiPerDecisioneERischio(
   req: AuthenticatedRequest,
   where: any,
@@ -96,11 +109,12 @@ router.get('/pratiche-avanzate/ids', async (req: AuthenticatedRequest, res: Resp
   try {
     const {
       stato, agente_id, data_scadenza_from, data_scadenza_to,
-      origine, agenzia, cliente, contratto_grenke, decisione, rischio_silenzio,
+      origine, agenzia, cliente, contratto_grenke, decisione, rischio_silenzio, da_incassare,
     } = req.query as Record<string, string>;
 
     const where: any = { stato: { not: 'FLEX_ATTIVO' }, ambiente: ambienteVista(req) };
     if (stato) where.stato = stato;
+    if (da_incassare === 'true') where.stato = { in: STATI_DA_INCASSARE };
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su
@@ -140,7 +154,7 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
       page = '1', pageSize = '20',
       sortBy = 'updated_at', sortOrder = 'desc',
       stato, agente_id, data_scadenza_from, data_scadenza_to,
-      origine, agenzia, cliente, contratto_grenke, decisione, rischio_silenzio,
+      origine, agenzia, cliente, contratto_grenke, decisione, rischio_silenzio, da_incassare,
     } = req.query as Record<string, string>;
 
     const skip = (Number(page) - 1) * Number(pageSize);
@@ -149,6 +163,7 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
     const where: any = { stato: { not: 'FLEX_ATTIVO' }, ambiente: ambienteVista(req) };
 
     if (stato) where.stato = stato;
+    if (da_incassare === 'true') where.stato = { in: STATI_DA_INCASSARE };
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su
@@ -226,10 +241,11 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
 // GET /api/backoffice/pratiche-avanzate/export-csv
 router.get('/pratiche-avanzate/export-csv', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { stato, agente_id, data_scadenza_from, data_scadenza_to, origine, agenzia, cliente, contratto_grenke } = req.query as Record<string, string>;
+    const { stato, agente_id, data_scadenza_from, data_scadenza_to, origine, agenzia, cliente, contratto_grenke, da_incassare } = req.query as Record<string, string>;
 
     const where: any = { stato: { not: 'FLEX_ATTIVO' }, ambiente: ambienteVista(req) };
     if (stato) where.stato = stato;
+    if (da_incassare === 'true') where.stato = { in: STATI_DA_INCASSARE };
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su

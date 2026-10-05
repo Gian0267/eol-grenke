@@ -1,4 +1,5 @@
 import { Router, Response } from 'express';
+import { STATI_DA_INCASSARE } from './backoffice-advanced.routes.js';
 import { AuthenticatedRequest, ambienteVista, verifyBackofficeToken } from '../middleware/auth.middleware.js';
 import { prisma } from '../lib/db.js';
 
@@ -24,7 +25,7 @@ router.get('/scadenza-grenke', async (req: AuthenticatedRequest, res: Response) 
     const configService = await import('../services/config.service.js');
     const giorni = await configService.getNumero('timeline.consolidamento_lista', 20);
 
-    const INCASSABILI = ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO', 'RIACQUISTO_IN_ATTESA_CHIAMATA'];
+    const INCASSABILI = STATI_DA_INCASSARE;
 
     const pratiche = await prisma.contratto_EOL.findMany({
       where: {
