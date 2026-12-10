@@ -16,7 +16,7 @@
     "db:studio": "prisma studio",
     "typecheck": "tsc --noEmit",
     "lint": "echo 'lint placeholder'",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test --test-concurrency=1 tests/*.test.ts",
     "demo:reset": "prisma migrate reset --force && tsx prisma/seed.ts && tsx prisma/seed-demo.ts"
   },
   "devDependencies": {

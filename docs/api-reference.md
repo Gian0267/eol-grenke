@@ -19,7 +19,7 @@ In produzione: configurabile via `FRONTEND_URL` / reverse proxy.
 Due meccanismi distinti:
 
 1. **Token JWT cliente** (path param `/pratica/:token`): per accedere alle route `/api/cliente/*` dall'area cliente self-service. Il token e incluso nel link inviato via email.
-2. **Sessione operatore NSM** (cookie httpOnly via passport): per accedere alle route `/api/backoffice/*` e `/api/admin/*`. Fallback header `x-user-id` in dev.
+2. **Sessione operatore NSM** (cookie httpOnly via passport): per accedere alle route `/api/backoffice/*` e `/api/admin/*`. Il fallback con header `x-user-id` esiste solo in dev e solo per `/api/backoffice/*`: le funzioni amministrative richiedono sempre la sessione.
 
 ---
 
@@ -407,14 +407,17 @@ Callback dal provider di pagamento (Fabrick o Stripe). Verifica firma, aggiorna 
 
 ## Admin
 
-Richiede ruolo `ADMIN` o `BACKOFFICE_INTERNO`.
+Richiede una sessione di login valida (cookie) con ruolo `ADMIN` o `BACKOFFICE_INTERNO`; la gestione utenti (`/api/admin/utenti`) è riservata ad `ADMIN`. L'header `x-user-id` non è accettato. Senza sessione la risposta è `401`, con un ruolo non autorizzato `403`.
+
+I trigger tecnici (es. `GET /api/admin/run-scheduler?secret=...`) non usano la sessione: hanno un proprio segreto.
 
 ### `POST /api/admin/scheduler/run-now`
 
-Trigger manuale dello scheduler. Opzionalmente con data simulata per test.
+Trigger manuale dello scheduler. Usa sempre la data corrente.
 
-**Body:** `{ "simulate_date?": "YYYY-MM-DD" }`
+**Body:** nessuno
 **Response 200:** `{ "success", "report" }` con dettaglio operazioni eseguite
+**Response 400:** il body contiene `simulate_date`
 
 ### `GET /api/admin/audit/verify/:contratto_id`
 

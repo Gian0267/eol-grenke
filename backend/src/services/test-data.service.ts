@@ -76,9 +76,9 @@ export async function resetTestData(): Promise<ResetTestDataResult> {
   // fuori dalla portata del reset.
   const soloTest = { contratto_eol: { ambiente: 'TEST' } };
   const idContrattiTest = (await prisma.contratto_EOL.findMany({ where: { ambiente: 'TEST' }, select: { id: true } })).map(c => c.id);
-  const [otp, task, richieste, pagamenti, decisioni, comunicazioni, audit, codiciSconto, contratti, clienti] =
+  // Gli OTP sono condivisi fra TEST e LIVE e restano validi fino a scadenza.
+  const [task, richieste, pagamenti, decisioni, comunicazioni, audit, codiciSconto, contratti, clienti] =
     await prisma.$transaction([
-      prisma.otpCode.deleteMany(),
       prisma.task_Escalation.deleteMany({ where: soloTest }),
       prisma.richiesta_Contatto.deleteMany({ where: soloTest }),
       prisma.pagamento.deleteMany({ where: soloTest }),
@@ -220,7 +220,7 @@ export async function resetTestData(): Promise<ResetTestDataResult> {
     ],
     contratti_importabili: 15,
     record_eliminati: {
-      otp: otp.count,
+      otp: 0,
       task_escalation: task.count,
       richieste_contatto: richieste.count,
       pagamenti: pagamenti.count,

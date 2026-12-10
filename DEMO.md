@@ -123,28 +123,26 @@ Usa i link dal file `DEMO_LINKS.md` (o dalla console del seed).
 
 1. **Export Grenke**: vai su "Export Grenke", seleziona periodo, mostra anteprima, genera Excel
 2. **Outlier**: mostra gestione outlier con suggerimenti di matching
-3. **Scheduler**: da Prisma Studio o con curl, trigger manuale dello scheduler per mostrare le regole di silenzio
+3. **Scheduler**: trigger manuale con curl da una sessione autorizzata (vedi sotto) per mostrare le regole di silenzio
 4. **Audit export PDF**: dalla tab Audit di una pratica, scarica il PDF dell'audit trail
 
 ---
 
 ## Trigger manuale scheduler
 
-Per simulare l'avanzamento temporale senza aspettare:
+Per avviare lo scheduler senza aspettare l'esecuzione notturna. Serve una sessione autorizzata (ruolo Admin o Backoffice interno): prima si fa il login, poi si riusa il cookie.
 
 ```bash
-# Esegui scheduler con data odierna
-curl -X POST http://localhost:3001/api/admin/scheduler/run-now \
+# 1. Login: salva il cookie di sessione
+curl -c /tmp/nsm-cookie.txt -X POST http://localhost:3001/api/backoffice/auth/login \
   -H "Content-Type: application/json" \
-  -H "x-user-id: admin-user-id" \
-  -d '{}'
+  -d '{"email": "admin@nsm.local", "password": "admin123"}'
 
-# Esegui con data simulata (es. T-30 per una pratica con scadenza fra 30 giorni)
-curl -X POST http://localhost:3001/api/admin/scheduler/run-now \
-  -H "Content-Type: application/json" \
-  -H "x-user-id: admin-user-id" \
-  -d '{"simulate_date": "2026-07-01"}'
+# 2. Avvia lo scheduler
+curl -b /tmp/nsm-cookie.txt -X POST http://localhost:3001/api/admin/scheduler/run-now
 ```
+
+Lo scheduler usa sempre la data corrente: una data simulata (`simulate_date`) viene rifiutata con errore 400. Per mostrare una finestra specifica (es. T-30) serve una pratica con scadenza a quella distanza da oggi.
 
 ## Reset ambiente
 

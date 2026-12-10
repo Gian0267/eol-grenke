@@ -93,13 +93,12 @@ async function main() {
   }
 
   console.log(`\n🎯 ${idx} contratti aggiornati con scadenze nelle finestre di test.\n`);
-  console.log('Ora puoi testare lo scheduler con:');
-  console.log('  curl -X POST http://localhost:3001/api/admin/scheduler/run-now \\');
+  console.log('Ora puoi testare lo scheduler. Serve una sessione ADMIN o BACKOFFICE_INTERNO;');
+  console.log('lo scheduler usa sempre la data corrente.\n');
+  console.log('  curl -c /tmp/nsm-cookie.txt -X POST http://localhost:3001/api/backoffice/auth/login \\');
   console.log('    -H "Content-Type: application/json" \\');
-  console.log('    -H "x-user-id: <ADMIN_USER_ID>" \\');
-  console.log('    -d \'{}\'');
-  console.log('\nOppure con data simulata:');
-  console.log('  -d \'{"simulate_date": "2026-09-01"}\'');
+  console.log('    -d \'{"email": "<EMAIL>", "password": "<PASSWORD>"}\'');
+  console.log('  curl -b /tmp/nsm-cookie.txt -X POST http://localhost:3001/api/admin/scheduler/run-now');
 }
 
 main()

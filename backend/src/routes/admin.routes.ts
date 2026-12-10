@@ -1,4 +1,6 @@
-import { Router, Response } from 'express';
+import { Router } from 'express';
+import { requireRole } from './auth.routes.js';
+import { ambienteVista, type AuthenticatedRequest } from '../middleware/auth.middleware.js';
 import { runScheduler } from '../services/scheduler.service.js';
 import { verificaCatena } from '../services/audit.service.js';
 import { generaAuditExport } from '../services/pdf.service.js';
@@ -7,59 +9,20 @@ import { prisma } from '../lib/db.js';
 import bcrypt from 'bcryptjs';
 
 const router = Router();
+const requireBackofficeAdmin = requireRole('ADMIN', 'BACKOFFICE_INTERNO');
+const requireUserAdmin = requireRole('ADMIN');
 
-interface AdminRequest {
-  headers: Record<string, string | string[] | undefined>;
-  body: any;
-  user?: { id: string; ruolo: string };
-  isAuthenticated?: () => boolean;
-}
-
-async function verifyAdmin(req: any, res: Response): Promise<boolean> {
-  if (req.isAuthenticated && req.isAuthenticated() && req.user) {
-    const ruolo = (req.user as any).ruolo;
-    if (ruolo === 'ADMIN' || ruolo === 'BACKOFFICE_INTERNO') return true;
-    res.status(403).json({ error: 'Ruolo non autorizzato' });
-    return false;
-  }
-
-  const userId = req.headers['x-user-id'] as string | undefined;
-  if (!userId) {
-    res.status(401).json({ error: 'Autenticazione richiesta' });
-    return false;
-  }
-
-  const utente = await prisma.utente_NSM.findUnique({ where: { id: userId } });
-  if (!utente || !utente.attivo) {
-    res.status(401).json({ error: 'Utente non trovato o disattivato' });
-    return false;
-  }
-  if (utente.ruolo !== 'ADMIN' && utente.ruolo !== 'BACKOFFICE_INTERNO') {
-    res.status(403).json({ error: 'Ruolo non autorizzato: solo ADMIN o BACKOFFICE_INTERNO' });
-    return false;
-  }
-
-  return true;
-}
-
-router.post('/scheduler/run-now', async (req: any, res: Response) => {
+// Il controllo va sulle rotte interattive. I trigger tecnici condividono
+// il prefisso /api/admin e hanno un proprio controllo in app.ts.
+router.post('/scheduler/run-now', requireBackofficeAdmin, async (req, res) => {
   try {
-    const authorized = await verifyAdmin(req, res);
-    if (!authorized) return;
-
-    const { simulate_date } = req.body as { simulate_date?: string };
-    let referenceDate: Date | undefined;
-
-    if (simulate_date) {
-      referenceDate = new Date(simulate_date);
-      if (isNaN(referenceDate.getTime())) {
-        res.status(400).json({ error: 'simulate_date non valida. Formato atteso: YYYY-MM-DD' });
-        return;
-      }
+    if (req.body?.simulate_date !== undefined) {
+      res.status(400).json({ error: 'Lo scheduler operativo usa la data corrente' });
+      return;
     }
 
-    console.log(`[Admin] Trigger manuale scheduler${referenceDate ? ` con data simulata: ${simulate_date}` : ''}`);
-    const report = await runScheduler(referenceDate);
+    console.log('[Admin] Trigger manuale scheduler');
+    const report = await runScheduler();
 
     res.json({ success: true, report });
   } catch (err) {
@@ -68,11 +31,8 @@ router.post('/scheduler/run-now', async (req: any, res: Response) => {
   }
 });
 
-router.get('/audit/verify/:contratto_id', async (req: any, res: Response) => {
+router.get('/audit/verify/:contratto_id', requireBackofficeAdmin, async (req, res) => {
   try {
-    const authorized = await verifyAdmin(req, res);
-    if (!authorized) return;
-
     const result = await verificaCatena(req.params.contratto_id as string);
     res.json(result);
   } catch (err) {
@@ -81,11 +41,8 @@ router.get('/audit/verify/:contratto_id', async (req: any, res: Response) => {
   }
 });
 
-router.get('/audit/:contratto_id', async (req: any, res: Response) => {
+router.get('/audit/:contratto_id', requireBackofficeAdmin, async (req, res) => {
   try {
-    const authorized = await verifyAdmin(req, res);
-    if (!authorized) return;
-
     const eventi = await prisma.audit_Event.findMany({
       where: { contratto_eol_id: req.params.contratto_id as string },
       orderBy: { timestamp: 'asc' },
@@ -97,11 +54,8 @@ router.get('/audit/:contratto_id', async (req: any, res: Response) => {
   }
 });
 
-router.get('/audit/export/:contratto_id', async (req: any, res: Response) => {
+router.get('/audit/export/:contratto_id', requireBackofficeAdmin, async (req, res) => {
   try {
-    const authorized = await verifyAdmin(req, res);
-    if (!authorized) return;
-
     const { buffer: pdf } = await generaAuditExport(req.params.contratto_id as string);
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="audit_${req.params.contratto_id}.pdf"`);
@@ -113,14 +67,13 @@ router.get('/audit/export/:contratto_id', async (req: any, res: Response) => {
 });
 
 // ─── RESET DATI DI TEST ─────────────────────────────────────────
-// SOLO PER LA FASE DI TEST — rimuovere prima della produzione effettiva.
-// Svuota tutti i dati operativi e genera i 2 file Excel di test
-// (lista Grenke + export NSM) per l'import combinato.
-// Non tocca utenti e impostazioni.
-router.post('/test/reset-pratiche', async (req: any, res: Response) => {
+// Il reset opera sulle sole pratiche TEST e richiede la relativa vista.
+router.post('/test/reset-pratiche', requireBackofficeAdmin, async (req, res) => {
   try {
-    const authorized = await verifyAdmin(req, res);
-    if (!authorized) return;
+    if (ambienteVista(req as AuthenticatedRequest) !== 'TEST') {
+      res.status(403).json({ error: 'Il reset è disponibile solo nella vista TEST' });
+      return;
+    }
 
     const result = await resetTestData();
     res.json({ success: true, ...result });
@@ -149,9 +102,7 @@ const UTENTE_SELECT = {
 };
 
 // GET /api/admin/utenti
-router.get('/utenti', async (req: any, res: Response) => {
-  const authorized = await verifyAdmin(req, res);
-  if (!authorized) return;
+router.get('/utenti', requireUserAdmin, async (_req, res) => {
   const utenti = await prisma.utente_NSM.findMany({
     select: UTENTE_SELECT,
     orderBy: { created_at: 'asc' },
@@ -160,9 +111,7 @@ router.get('/utenti', async (req: any, res: Response) => {
 });
 
 // POST /api/admin/utenti
-router.post('/utenti', async (req: any, res: Response) => {
-  const authorized = await verifyAdmin(req, res);
-  if (!authorized) return;
+router.post('/utenti', requireUserAdmin, async (req, res) => {
   const { nome, cognome, email, ruolo, password } = req.body as Record<string, string>;
   if (!nome || !cognome || !email || !ruolo || !password) {
     res.status(400).json({ errore: 'Campi obbligatori: nome, cognome, email, ruolo, password' });
@@ -199,16 +148,19 @@ router.post('/utenti', async (req: any, res: Response) => {
 });
 
 // PUT /api/admin/utenti/:id
-router.put('/utenti/:id', async (req: any, res: Response) => {
-  const authorized = await verifyAdmin(req, res);
-  if (!authorized) return;
+router.put('/utenti/:id', requireUserAdmin, async (req, res) => {
+  const { id } = req.params;
+  if (typeof id !== 'string' || !id) {
+    res.status(400).json({ errore: 'Identificativo utente non valido' });
+    return;
+  }
   const { nome, cognome, email, ruolo, password } = req.body as Record<string, string>;
   if (ruolo && !RUOLI_VALIDI.includes(ruolo)) {
     res.status(400).json({ errore: `Ruolo non valido` });
     return;
   }
   if (email) {
-    const esistente = await prisma.utente_NSM.findFirst({ where: { email, NOT: { id: req.params.id } } });
+    const esistente = await prisma.utente_NSM.findFirst({ where: { email, NOT: { id } } });
     if (esistente) { res.status(409).json({ errore: 'Email già in uso' }); return; }
   }
   const { superiore_id } = req.body as { superiore_id?: string | null };
@@ -232,7 +184,7 @@ router.put('/utenti/:id', async (req: any, res: Response) => {
     updateData.superiore_id = superiore_id;
   }
   const utente = await prisma.utente_NSM.update({
-    where: { id: req.params.id },
+    where: { id },
     data: updateData,
     select: UTENTE_SELECT,
   });
@@ -240,12 +192,15 @@ router.put('/utenti/:id', async (req: any, res: Response) => {
 });
 
 // PATCH /api/admin/utenti/:id/attivo
-router.patch('/utenti/:id/attivo', async (req: any, res: Response) => {
-  const authorized = await verifyAdmin(req, res);
-  if (!authorized) return;
+router.patch('/utenti/:id/attivo', requireUserAdmin, async (req, res) => {
+  const { id } = req.params;
+  if (typeof id !== 'string' || !id) {
+    res.status(400).json({ errore: 'Identificativo utente non valido' });
+    return;
+  }
   const { attivo } = req.body as { attivo: boolean };
   const utente = await prisma.utente_NSM.update({
-    where: { id: req.params.id },
+    where: { id },
     data: { attivo },
     select: UTENTE_SELECT,
   });

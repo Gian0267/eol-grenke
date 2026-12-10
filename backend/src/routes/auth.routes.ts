@@ -106,7 +106,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
 // Middleware: requireRole
 export function requireRole(...roles: string[]) {
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (!req.isAuthenticated()) {
+    if (!req.isAuthenticated?.() || !req.user) {
       res.status(401).json({ errore: 'Autenticazione richiesta' });
       return;
     }

@@ -25,6 +25,15 @@ npm run db:studio          # Prisma Studio GUI
 # Type checking
 npm run typecheck          # runs tsc --noEmit across workspaces
 
+# Backend tests (node:test). --test-concurrency=1 is deliberate: the payment
+# integration suites share the flags.abilita_pagamento_online row in the same
+# test DB, so running files in parallel makes them overwrite each other's value.
+# Integration suites are SKIPPED unless these point to a disposable local Postgres
+# loaded from schema.prisma (never the shared Supabase DB):
+#   EOL_PAGAMENTI_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_pagamenti_test
+#   EOL_ADMIN_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_admin_test
+npm test
+
 # Mailpit (local SMTP for dev — requires Docker)
 docker compose up -d mailpit   # SMTP on :1025, UI on http://localhost:8025
 docker compose down            # stop
@@ -102,7 +111,7 @@ JSON-driven business rules read at startup by backend services:
 ## Test phase (TEMPORARY — remove before real production)
 
 All marked `SOLO FASE DI TEST` in code. Removal checklist also in auto-memory (`project_eol_fase_test.md`):
-- **Reset button** in sidebar ("Reset dati test (15)", ADMIN/BACKOFFICE_INTERNO) → `POST /api/admin/test/reset-pratiche` → `test-data.service.ts`: wipes ALL operational data (keeps Utente_NSM + Impostazione) and returns JSON with TWO base64 Excel files the frontend downloads: lista Grenke (15 contracts + 1 senza-NSM exception) and NSM export (same 15 + 2 extra that must be discarded). No contracts are pre-created — everything enters via the combined import.
+- **Reset button** in sidebar ("Reset dati test (15)", ADMIN/BACKOFFICE_INTERNO, TEST view only) → `POST /api/admin/test/reset-pratiche` → `test-data.service.ts`: wipes the operational data of `ambiente = 'TEST'` only (LIVE data, Utente_NSM and Impostazione are untouched), **keeps all OTP codes** (OtpCode is shared between TEST and LIVE; codes just expire) and returns JSON with TWO base64 Excel files the frontend downloads: lista Grenke (15 contracts + 1 senza-NSM exception) and NSM export (same 15 + 2 extra that must be discarded). No contracts are pre-created — everything enters via the combined import.
 - **`TEST_MAIL_REDIRECT` env var** (NOT set in hPanel as of 04/09/2026 — verified from the runtime log, which does not print the "MODALITÀ TEST" line at startup: **LIVE-ambiente pratiche send for real to clients, and have done so for months**. Still set in local .env = g.ciardo@gmail.com): `TestRedirectEmailProvider` reroutes EVERY outgoing email to that address with subject prefix `(mail cliente)` / `(pec cliente)` and an amber banner showing the original recipient. With it set, the PEC channel does NOT touch Aruba (zero real PEC consumed). Remove the var → real sending resumes. **Independently of this var, pratiche with `ambiente = 'TEST'` are ALWAYS redirected** by `emailProviderPerAmbiente` ([email.provider.ts](backend/src/providers/notification/email.provider.ts)), falling back to a hardcoded `g.ciardo@gmail.com`: that, not the env var, is what keeps the 15 test pratiche from writing to anyone.
 - Test clients use Gmail aliases `g.ciardo+eolNN@gmail.com` (email) and `g.ciardo+eolNNpec@gmail.com` (PEC field) so everything lands in the owner's real inbox even without the redirect.
 

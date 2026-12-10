@@ -43,13 +43,7 @@ const RUOLO_COLORS: Record<string, string> = {
   JUNIOR_AGENT: 'bg-teal-100 text-teal-700',
 };
 
-function getHeaders() {
-  const stored = localStorage.getItem('nsm_user');
-  const user = stored ? JSON.parse(stored) : null;
-  const h: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (user?.id) h['x-user-id'] = user.id;
-  return h;
-}
+const jsonHeaders = { 'Content-Type': 'application/json' };
 
 function ruoloLabel(ruolo: string) {
   return RUOLI.find(r => r.value === ruolo)?.label ?? ruolo;
@@ -117,7 +111,7 @@ function UtenteModal({ utente, tuttiUtenti, onClose, onSaved }: ModalProps) {
 
       const url = isEdit ? `/api/admin/utenti/${utente!.id}` : '/api/admin/utenti';
       const method = isEdit ? 'PUT' : 'POST';
-      const res = await fetch(url, { method, headers: getHeaders(), credentials: 'include', body: JSON.stringify(body) });
+      const res = await fetch(url, { method, headers: jsonHeaders, credentials: 'include', body: JSON.stringify(body) });
       const data = await res.json();
       if (!res.ok) { toast.error(data.errore || 'Errore'); return; }
       toast.success(isEdit ? 'Utente aggiornato' : 'Utente creato');
@@ -235,7 +229,7 @@ export default function GestioneUtenti() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/utenti', { headers: getHeaders(), credentials: 'include' });
+      const res = await fetch('/api/admin/utenti', { credentials: 'include' });
       const data = await res.json();
       if (res.ok) setUtenti(data);
       else toast.error(data.errore || 'Errore caricamento utenti');
@@ -251,7 +245,7 @@ export default function GestioneUtenti() {
     if (!confirm(`Vuoi ${label} l'utente ${u.nome} ${u.cognome}?`)) return;
     try {
       const res = await fetch(`/api/admin/utenti/${u.id}/attivo`, {
-        method: 'PATCH', headers: getHeaders(), credentials: 'include',
+        method: 'PATCH', headers: jsonHeaders, credentials: 'include',
         body: JSON.stringify({ attivo: !u.attivo }),
       });
       const data = await res.json();

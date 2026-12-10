@@ -38,16 +38,14 @@ export default function BackofficeSidebar() {
 
     setResetting(true);
     try {
-      const headers: HeadersInit = {};
-      if (utente?.id) (headers as Record<string, string>)['x-user-id'] = utente.id;
       const res = await fetch(`${API_BASE}/api/admin/test/reset-pratiche`, {
         method: 'POST',
         credentials: 'include',
-        headers,
+        headers: { 'x-ambiente': 'TEST' },
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(body.error || 'Errore reset');
+        throw new Error(body.errore || body.error || 'Errore reset');
       }
 
       // Scarica i due file Excel di test (lista Grenke + export NSM).
