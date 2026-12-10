@@ -16,7 +16,8 @@ import backofficeAdvancedRoutes from './routes/backoffice-advanced.routes.js';
 import clientRoutes from './routes/client.routes.js';
 import clienteRoutes from './routes/cliente.routes.js';
 import authRoutes from './routes/auth.routes.js';
-import { handlePaymentCallback } from './services/payment.service.js';
+import { gestisciWebhookStripe, simulaPagamento, simulazionePagamentiAttiva, stripeProvider } from './services/payment.service.js';
+import { verifyClienteToken, type ClienteAuthenticatedRequest } from './middleware/cliente.middleware.js';
 import { startSchedulerCron, runScheduler } from './services/scheduler.service.js';
 import adminRoutes from './routes/admin.routes.js';
 import impostazioniRoutes from './routes/impostazioni.routes.js';
@@ -50,15 +51,14 @@ app.post('/api/pagamenti/webhook/stripe', express.raw({ type: 'application/json'
     return;
   }
 
-  let evento: { type: string; data: { object: Record<string, unknown> } };
+  if (!stripeProvider) {
+    res.status(503).json({ errore: 'Stripe non attivo su questa istanza' });
+    return;
+  }
+
+  let evento;
   try {
-    const { stripeProvider, stripeAttivo } = await import('./services/payment.service.js');
-    if (!stripeAttivo()) {
-      res.status(503).json({ errore: 'Stripe non attivo su questa istanza' });
-      return;
-    }
-    evento = (stripeProvider as { costruisciEvento(b: Buffer, f: string, s: string): any })
-      .costruisciEvento(req.body as Buffer, firma, segreto) as typeof evento;
+    evento = stripeProvider.costruisciEvento(req.body as Buffer, firma, segreto);
   } catch (err) {
     // Firma non valida: qualcuno sta fingendo un incasso, oppure il segreto e' sbagliato
     console.log(`[Stripe webhook] Firma non valida: ${err instanceof Error ? err.message : String(err)}`);
@@ -67,25 +67,21 @@ app.post('/api/pagamenti/webhook/stripe', express.raw({ type: 'application/json'
   }
 
   try {
-    const oggetto = evento.data.object as { id?: string };
-    const sessionId = oggetto.id;
-    if (sessionId) {
-      if (evento.type === 'checkout.session.completed') {
-        const { handlePaymentCallback } = await import('./services/payment.service.js');
-        await handlePaymentCallback(sessionId, 'success', 'STRIPE');
-        console.log(`[Stripe webhook] Incasso registrato: ${sessionId}`);
-      } else if (evento.type === 'checkout.session.expired') {
-        const { handlePaymentCallback } = await import('./services/payment.service.js');
-        await handlePaymentCallback(sessionId, 'failure', 'STRIPE');
-        console.log(`[Stripe webhook] Sessione scaduta: ${sessionId}`);
-      }
+    if (
+      evento.type === 'checkout.session.completed'
+      || evento.type === 'checkout.session.async_payment_succeeded'
+      || evento.type === 'checkout.session.expired'
+    ) {
+      const sessione = evento.data.object;
+      const stato = await gestisciWebhookStripe(sessione.id, sessione.metadata?.contratto_eol_id);
+      console.log(`[Stripe webhook] Esito ${evento.id}: ${stato}`);
     }
-    // Stripe riprova per giorni se non rispondiamo 2xx: confermiamo sempre la
-    // presa in carico, gli errori nostri li leggiamo dai log.
     res.json({ received: true });
   } catch (err) {
-    console.log(`[Stripe webhook] Errore elaborazione: ${err instanceof Error ? err.message : String(err)}`);
-    res.json({ received: true });
+    // Su stdout: i log di runtime di Hostinger non mostrano stderr. Il 503 fa
+    // ritentare Stripe, quindi lo stesso evento puo' ricomparire piu' volte.
+    console.log(`[Stripe webhook] Errore elaborazione ${evento.id} (${evento.type}): ${err instanceof Error ? err.message : String(err)}`);
+    res.status(503).json({ errore: 'Evento Stripe da ritentare' });
   }
 });
 
@@ -120,33 +116,37 @@ app.use('/api/backoffice/impostazioni', impostazioniRoutes);
 app.use('/api/clienti', clientRoutes);
 app.use('/api/cliente', clienteRoutes);
 
-// Callback pagamenti mock (rotta pubblica, chiamata dal "provider")
-app.post('/api/pagamenti/callback/:provider/:session_id', async (req, res) => {
-  try {
-    const { provider, session_id } = req.params;
-    const { esito } = req.body as { esito: 'success' | 'failure' };
+// Callback riservato alla simulazione locale su pratiche TEST.
+if (simulazionePagamentiAttiva()) {
+  app.post('/api/pagamenti/callback/:provider/:session_id', verifyClienteToken, async (req, res) => {
+    try {
+      const contrattoEolId = (req as ClienteAuthenticatedRequest).contrattoEolId;
+      const { provider, session_id } = req.params;
+      const esito: unknown = req.body?.esito;
+      const metodo = typeof provider === 'string' ? provider.toUpperCase() : undefined;
 
-    if (!['FABRICK', 'STRIPE'].includes(provider.toUpperCase())) {
-      res.status(400).json({ errore: 'Provider non valido' });
-      return;
+      if ((metodo !== 'FABRICK' && metodo !== 'STRIPE') || typeof session_id !== 'string') {
+        res.status(400).json({ errore: 'Metodo o sessione non validi' });
+        return;
+      }
+      if (esito !== 'success' && esito !== 'failure') {
+        res.status(400).json({ errore: 'Esito non valido' });
+        return;
+      }
+
+      const result = contrattoEolId ? await simulaPagamento(session_id, contrattoEolId, metodo, esito) : null;
+      if (!result) {
+        res.status(404).json({ errore: 'Pagamento di prova non trovato' });
+        return;
+      }
+
+      res.json({ success: true, ...result });
+    } catch (err) {
+      console.error('[callback pagamento] Errore:', err);
+      res.status(500).json({ errore: 'Errore interno' });
     }
-    if (!['success', 'failure'].includes(esito)) {
-      res.status(400).json({ errore: 'Esito non valido' });
-      return;
-    }
-
-    const result = await handlePaymentCallback(
-      session_id,
-      esito,
-      provider.toUpperCase() as 'FABRICK' | 'STRIPE',
-    );
-
-    res.json({ success: true, ...result });
-  } catch (err) {
-    console.error('[callback pagamento] Errore:', err);
-    res.status(500).json({ errore: err instanceof Error ? err.message : 'Errore interno' });
-  }
-});
+  });
+}
 
 // Trigger dello scheduler da cron esterno (per hosting che sospende l'app quando inattiva).
 // GET /api/admin/run-scheduler?secret=...  — protetto da SCHEDULER_TRIGGER_SECRET

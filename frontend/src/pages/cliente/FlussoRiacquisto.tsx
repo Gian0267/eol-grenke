@@ -26,7 +26,6 @@ interface PraticaData {
 }
 
 interface ConfigPagamento {
-  abilita_pagamento_online?: boolean;
   pagamento_intestatario?: string;
   pagamento_iban?: string;
   pagamento_banca?: string;
@@ -126,9 +125,11 @@ export default function FlussoRiacquisto() {
   const [loading, setLoading] = useState(true);
   const [errore, setErrore] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  // Con il pagamento online attivo il cliente sceglie prima carta o bonifico;
-  // il bonifico riusa la stessa schermata di quando l'online e' disattivato.
+  // Se la carta e' disponibile il cliente sceglie prima carta o bonifico,
+  // altrimenti va dritto alla schermata del bonifico.
   const [metodoScelto, setMetodoScelto] = useState<'CARTA' | 'BONIFICO' | null>(null);
+  // Lo decide il server, pratica per pratica. null = risposta non ancora arrivata.
+  const [cartaDisponibile, setCartaDisponibile] = useState<boolean | null>(null);
 
   // Contatto form
   const [contattoNome, setContattoNome] = useState('');
@@ -182,6 +183,20 @@ export default function FlussoRiacquisto() {
       .catch(err => setErrore(err.message))
       .finally(() => setLoading(false));
   }, [token]);
+
+  // Alla schermata di pagamento si chiede al server se per QUESTA pratica la
+  // carta e' disponibile. Si chiede qui, e non al caricamento, perche' ci si
+  // arriva anche subito dopo l'OTP, quando la decisione e' appena nata.
+  // Se la richiesta fallisce resta il bonifico.
+  useEffect(() => {
+    if (!token || state.step !== 'STEP_C') return;
+    let superata = false;
+    fetch(`${API_BASE}/api/cliente/decisione/riacquisto/stato`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => { if (!superata) setCartaDisponibile(d?.carta_disponibile === true); })
+      .catch(() => { if (!superata) setCartaDisponibile(false); });
+    return () => { superata = true; };
+  }, [token, state.step]);
 
   // OTP timer
   useEffect(() => {
@@ -305,7 +320,7 @@ export default function FlussoRiacquisto() {
         `${API_BASE}/api/pagamenti/callback/${state.metodo_pagamento.toLowerCase()}/${state.session_id}`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ esito }),
         },
       );
@@ -640,9 +655,7 @@ export default function FlussoRiacquisto() {
                 La tua decisione di acquisto è stata registrata con successo.
               </p>
               <p className="text-sm text-gray-600 mt-4">
-                Riceverai {(configPagamento?.abilita_pagamento_online ?? false)
-                  ? <>il <strong>link per il pagamento</strong></>
-                  : <>le <strong>istruzioni per il pagamento</strong> (IBAN e coordinate bancarie)</>} il giorno
+                Ti invieremo le <strong>istruzioni per il pagamento</strong> quando sarà disponibile, il giorno
                 {' '}<strong className="text-[#2563eb]">
                   {state.data_pagamento ? new Date(state.data_pagamento).toLocaleDateString('it-IT', { day: '2-digit', month: 'long', year: 'numeric' }) : ''}
                 </strong>,
@@ -654,9 +667,7 @@ export default function FlussoRiacquisto() {
               <h3 className="font-semibold text-[#1a3a52] text-sm mb-3">Perche' il pagamento non e' immediato?</h3>
               <p className="text-sm text-gray-600">
                 Per tua comodita, non ti chiediamo di pagare con largo anticipo.
-                {(configPagamento?.abilita_pagamento_online ?? false)
-                  ? ' Ti invieremo una email con il link per completare il pagamento pochi giorni prima della scadenza del contratto.'
-                  : ' Ti invieremo una email con le istruzioni per completare il pagamento (IBAN, banca e causale del bonifico) pochi giorni prima della scadenza del contratto.'}
+                {' '}Ti invieremo una email con le istruzioni per completare il pagamento pochi giorni prima della scadenza del contratto.
               </p>
             </div>
 
@@ -680,8 +691,14 @@ export default function FlussoRiacquisto() {
           </div>
         )}
 
+        {state.step === 'STEP_C' && cartaDisponibile === null && (
+          <div className="flex items-center justify-center gap-2 text-sm text-gray-500 py-8">
+            <Loader2 className="w-4 h-4 animate-spin" /> Caricamento metodi di pagamento...
+          </div>
+        )}
+
         {/* ===== STEP C (bonifico) — Dati bancari per il pagamento ===== */}
-        {state.step === 'STEP_C' && (!(configPagamento?.abilita_pagamento_online ?? false) || metodoScelto === 'BONIFICO') && (
+        {state.step === 'STEP_C' && (cartaDisponibile === false || metodoScelto === 'BONIFICO') && (
           <div className="space-y-6">
             <div className="bg-white rounded-xl border p-6 text-center">
               <Landmark className="w-12 h-12 text-[#2563eb] mx-auto mb-3" />
@@ -767,7 +784,7 @@ export default function FlussoRiacquisto() {
         )}
 
         {/* ===== STEP C (online) — Scelta metodo pagamento ===== */}
-        {state.step === 'STEP_C' && (configPagamento?.abilita_pagamento_online ?? false) && metodoScelto === null && (
+        {state.step === 'STEP_C' && cartaDisponibile === true && metodoScelto === null && (
           <div className="space-y-6">
             <div className="bg-white rounded-xl border p-6 text-center">
               <h2 className="font-semibold text-[#1a3a52] text-lg mb-2">Scegli il metodo di pagamento</h2>

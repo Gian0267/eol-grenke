@@ -12,6 +12,7 @@ import { formatBeniLista, formatBeniInclusi, beniEsclusi, formatBene, isRiacquis
 import { variabiliSconto } from '../lib/sconto-nuovo-noleggio.js';
 import * as configService from './config.service.js';
 import { importiRiacquisto, prezzoRiacquisto, dataLimiteSconto } from './pricing.service.js';
+import { pagamentoOnlineAttivo as pagamentoOnlineAttivoPer } from './payment.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -632,8 +633,10 @@ async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean 
     ? `${FRONTEND_URL}/pratica/${tokenPagamento}/riacquisto`
     : FRONTEND_URL;
 
-  // Pagamento online disattivato → la mail include le coordinate per il bonifico
-  const pagamentoOnlineAttivo = await configService.getBooleano('flags.abilita_pagamento_online', false);
+  // Carta non disponibile per QUESTA pratica (flag spento, o chiave Stripe di
+  // modalita' diversa dall'ambiente della pratica) → la mail include le
+  // coordinate per il bonifico. Stessa regola della guardia del checkout.
+  const pagamentoOnlineAttivo = await pagamentoOnlineAttivoPer('STRIPE', pratica.ambiente);
 
   // Termine per l'accredito (T-21): oltre questa data scatta la proroga Grenke di 6 mesi
   const giorniTermine = await configService.getNumero('timeline.termine_accredito_bonifico', 21);

@@ -6,10 +6,12 @@ import { prisma } from '../lib/db.js';
 import { MockFabrickProvider } from '../providers/payment/fabrick.provider.js';
 import { MockStripeProvider } from '../providers/payment/stripe.provider.js';
 import { StripeProvider } from '../providers/payment/stripe.real.provider.js';
+import { chiaveAmmessaPerCheckout, valutaEsitoStripe } from '../providers/payment/esito-stripe.js';
 import { generaRicevutaPagamento } from './invoice.service.js';
 import { registraEvento } from './audit.service.js';
 import { loadDocument } from './storage.service.js';
 import { importiRiacquisto } from './pricing.service.js';
+import * as configService from './config.service.js';
 import { emailProviderPerAmbiente } from '../providers/notification/email.provider.js';
 import { beniInclusi, beniEsclusi, formatBene } from '../lib/beni.js';
 
@@ -17,17 +19,47 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const pricingRules = JSON.parse(
   readFileSync(resolve(__dirname, '../../../config/pricing_rules.json'), 'utf-8'),
 );
-const fabrickProvider = new MockFabrickProvider();
-
-// Stripe reale quando c'e' la secret key, altrimenti il simulatore: in
-// sviluppo si prova il flusso senza chiavi, in produzione basta valorizzare
-// STRIPE_SECRET_KEY perche' l'incasso diventi vero.
-export const stripeProvider: MockStripeProvider | StripeProvider = process.env.STRIPE_SECRET_KEY
+const fabrickMock = new MockFabrickProvider();
+const stripeMock = new MockStripeProvider();
+export const stripeProvider = process.env.STRIPE_SECRET_KEY
   ? new StripeProvider(process.env.STRIPE_SECRET_KEY)
-  : new MockStripeProvider();
+  : null;
 
-export function stripeAttivo(): boolean {
-  return stripeProvider instanceof StripeProvider;
+type MetodoOnline = 'FABRICK' | 'STRIPE';
+
+export function simulazionePagamentiAttiva(): boolean {
+  const ambiente = process.env.NODE_ENV;
+  return (ambiente === 'development' || ambiente === 'test')
+    && process.env.EOL_PAYMENT_SIMULATION === '1';
+}
+
+function providerPerCheckout(metodo: MetodoOnline, ambiente: string) {
+  if (ambiente !== 'LIVE' && ambiente !== 'TEST') return null;
+  if (
+    metodo === 'STRIPE'
+    && stripeProvider
+    && chiaveAmmessaPerCheckout(ambiente, stripeProvider.live)
+    && process.env.STRIPE_WEBHOOK_SECRET
+  ) return stripeProvider;
+
+  if (ambiente !== 'TEST' || !simulazionePagamentiAttiva()) return null;
+  return metodo === 'STRIPE' ? stripeMock : fabrickMock;
+}
+
+export function metodoOnlineDisponibile(metodo: MetodoOnline, ambiente: string): boolean {
+  return providerPerCheckout(metodo, ambiente) !== null;
+}
+
+/**
+ * Il pagamento online e' attivo per una pratica di questo ambiente?
+ * Flag generale piu' la regola di apertura del checkout: e' cio' che decide la
+ * guardia di scegli-metodo e cio' che i testi al cliente (area riservata e
+ * invito al pagamento) devono promettere. Una pratica TEST con chiave live
+ * risponde no anche a flag acceso.
+ */
+export async function pagamentoOnlineAttivo(metodo: MetodoOnline, ambiente: string): Promise<boolean> {
+  return await configService.getBooleano('flags.abilita_pagamento_online', false)
+    && metodoOnlineDisponibile(metodo, ambiente);
 }
 
 // Il calcolo degli importi vive in pricing.service.ts: e' l'unico posto che
@@ -37,7 +69,7 @@ export function stripeAttivo(): boolean {
 
 export async function initiatePayment(
   contrattoEolId: string,
-  metodo: 'FABRICK' | 'STRIPE',
+  metodo: MetodoOnline,
 ): Promise<{ session_id: string; redirect_url: string; importi: { importo_netto: number; importo_iva: number; importo_totale: number } }> {
   const contratto = await prisma.contratto_EOL.findUnique({
     where: { id: contrattoEolId },
@@ -46,8 +78,13 @@ export async function initiatePayment(
 
   if (!contratto) throw new Error('Contratto non trovato');
 
+  const provider = providerPerCheckout(metodo, contratto.ambiente);
+  if (!provider) throw new Error('Metodo di pagamento non disponibile per questa pratica');
   const importi = await importiRiacquisto(contratto);
-  const provider = metodo === 'FABRICK' ? fabrickProvider : stripeProvider;
+  const importoCent = Math.round(importi.importo_totale * 100);
+  if (!Number.isSafeInteger(importoCent) || importoCent <= 0) {
+    throw new Error('Importo del pagamento non valido');
+  }
 
   const session = await provider.initiatePayment(importi.importo_totale, 'EUR', {
     contratto_eol_id: contratto.id,
@@ -187,12 +224,14 @@ export async function confermaBonificoRicevuto(
   return { pagamento_id: pagamento.id, fattura_path: fattura.pdfPath, fattura_numero: fattura.fatturaNumero };
 }
 
-export async function verifyPayment(sessionId: string): Promise<{
+export async function verifyPayment(sessionId: string, contrattoEolId: string): Promise<{
   stato: string;
   transaction_id?: string;
-}> {
-  const pagamento = await prisma.pagamento.findUnique({ where: { session_id: sessionId } });
-  if (!pagamento) throw new Error('Pagamento non trovato');
+} | null> {
+  const pagamento = await prisma.pagamento.findFirst({
+    where: { session_id: sessionId, contratto_eol_id: contrattoEolId },
+  });
+  if (!pagamento) return null;
 
   return {
     stato: pagamento.stato,
@@ -287,73 +326,137 @@ export async function inviaRicevutaAlCliente(
   }
 }
 
-export async function handlePaymentCallback(
+export async function gestisciWebhookStripe(
   sessionId: string,
-  esito: 'success' | 'failure',
-  provider: 'FABRICK' | 'STRIPE',
-): Promise<{ stato: string; fattura_path?: string }> {
+  contrattoEvento: string | undefined,
+): Promise<string> {
+  if (!stripeProvider) throw new Error('Stripe non configurato');
   const pagamento = await prisma.pagamento.findUnique({
     where: { session_id: sessionId },
-    include: { contratto_eol: { include: { cliente: true } } },
+    include: { contratto_eol: { select: { ambiente: true } } },
   });
 
-  if (!pagamento) throw new Error('Pagamento non trovato');
-
-  // Idempotenza: se gia completato o fallito, non riprocessare
-  if (pagamento.stato === 'COMPLETATO' || pagamento.stato === 'FALLITO') {
-    return {
-      stato: pagamento.stato,
-      fattura_path: pagamento.fattura_path || undefined,
-    };
+  if (!pagamento) {
+    if (!contrattoEvento) return 'IGNORATO';
+    // Sessione nata da EOL ma senza tentativo nel DB: succede quando il reset
+    // dei dati di prova cancella una pratica TEST con un checkout ancora
+    // aperto, che il giorno dopo scade. Senza incasso non c'e' nulla da
+    // registrare, e rispondere errore farebbe ritentare Stripe per tre giorni.
+    // Con un incasso invece l'evento resta da ritentare e finisce nei log.
+    const sessione = await stripeProvider.leggiSessione(sessionId);
+    if (sessione.payment_status === 'unpaid') return 'IGNORATO';
+    throw new Error('Incasso Stripe senza tentativo EOL corrispondente');
   }
+  if (pagamento.metodo !== 'STRIPE') throw new Error('Sessione associata a un metodo diverso da Stripe');
+  const ambiente = pagamento.contratto_eol.ambiente;
+  if (ambiente !== 'LIVE' && ambiente !== 'TEST') throw new Error('Ambiente pratica non riconosciuto');
 
-  const providerInstance = provider === 'FABRICK' ? fabrickProvider : stripeProvider;
-  // simulateOutcome esiste solo nei mock: con Stripe reale l'esito arriva dal
-  // webhook firmato e non va (ne' puo') essere forzato da qui.
-  if ('simulateOutcome' in providerInstance) {
-    (providerInstance as { simulateOutcome(id: string, ok: boolean): void }).simulateOutcome(sessionId, esito === 'success');
-  }
+  const sessione = await stripeProvider.leggiSessione(sessionId);
+  const esito = valutaEsitoStripe(sessione, {
+    sessionId,
+    contrattoId: pagamento.contratto_eol_id,
+    importoCent: Math.round(Number(pagamento.importo_totale) * 100),
+    ambiente,
+  });
+  if (esito.stato === 'DA_VERIFICARE') throw new Error('Incasso Stripe discordante dai dati EOL');
+  if (esito.stato === 'INIZIATO' || pagamento.stato === 'COMPLETATO') return pagamento.stato;
 
-  if (esito === 'success') {
-    const providerStatus = await providerInstance.verifyPayment(sessionId);
-
-    const fattura = await generaRicevutaPagamento(pagamento.id);
-
-    await prisma.$transaction([
-      prisma.pagamento.update({
-        where: { session_id: sessionId },
-        data: {
-          stato: 'COMPLETATO',
-          data_completato: new Date(),
-          riferimento_transazione: providerStatus.transaction_id || null,
-        },
-      }),
-      prisma.contratto_EOL.update({
-        where: { id: pagamento.contratto_eol_id },
-        data: { stato: 'RIACQUISTO_PAGATO' },
-      }),
-    ]);
-
-    await registraEvento(pagamento.contratto_eol_id, 'SISTEMA', provider, 'PAGAMENTO_COMPLETATO', {
-      session_id: sessionId,
-      importo_totale: Number(pagamento.importo_totale),
-      riferimento_transazione: providerStatus.transaction_id || null,
-    });
-
-    // Senza questo, chi paga online non riceve mai la ricevuta
-    await inviaRicevutaAlCliente(pagamento.contratto_eol_id, fattura.fatturaNumero, fattura.pdfPath);
-
-    return { stato: 'COMPLETATO', fattura_path: fattura.pdfPath };
-  } else {
-    await prisma.pagamento.update({
-      where: { session_id: sessionId },
+  if (esito.stato === 'FALLITO') {
+    const aggiornato = await prisma.pagamento.updateMany({
+      where: { id: pagamento.id, stato: 'INIZIATO' },
       data: { stato: 'FALLITO' },
     });
-
-    await registraEvento(pagamento.contratto_eol_id, 'SISTEMA', provider, 'PAGAMENTO_FALLITO', {
-      session_id: sessionId,
-    });
-
-    return { stato: 'FALLITO' };
+    if (aggiornato.count === 1) {
+      await registraEvento(pagamento.contratto_eol_id, 'SISTEMA', 'STRIPE', 'PAGAMENTO_FALLITO', {
+        pagamento_id: pagamento.id,
+      });
+    }
+    return aggiornato.count === 1 ? 'FALLITO' : 'GIA_ELABORATO';
   }
+
+  const nuovoIncasso = await registraIncassoOnline(pagamento, esito.riferimento);
+  return nuovoIncasso ? 'COMPLETATO' : 'GIA_ELABORATO';
+}
+
+async function registraIncassoOnline(
+  pagamento: { id: string; contratto_eol_id: string; stato: string; metodo: string; importo_totale: Prisma.Decimal },
+  riferimento: string,
+): Promise<boolean> {
+  const esitoRegistrazione = await prisma.$transaction(async tx => {
+    const aggiornato = await tx.pagamento.updateMany({
+      where: { id: pagamento.id, stato: { in: ['INIZIATO', 'FALLITO'] } },
+      data: {
+        stato: 'COMPLETATO',
+        data_completato: new Date(),
+        riferimento_transazione: riferimento,
+      },
+    });
+    if (aggiornato.count === 0) return 'GIA_ELABORATO';
+
+    // Un secondo incasso reale va conservato per la riconciliazione. Evitiamo
+    // una seconda ricevuta automatica per una pratica già finalizzata.
+    const praticaAggiornata = await tx.contratto_EOL.updateMany({
+      where: { id: pagamento.contratto_eol_id, stato: { in: ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'] } },
+      data: { stato: 'RIACQUISTO_PAGATO' },
+    });
+    return praticaAggiornata.count === 1 ? 'PRATICA_PAGATA' : 'DA_RICONCILIARE';
+  });
+
+  if (esitoRegistrazione === 'GIA_ELABORATO') return false;
+  await registraEvento(pagamento.contratto_eol_id, 'SISTEMA', pagamento.metodo, 'PAGAMENTO_COMPLETATO', {
+    pagamento_id: pagamento.id,
+    importo_totale: Number(pagamento.importo_totale),
+    riferimento_transazione: riferimento,
+    esito_pratica: esitoRegistrazione,
+  });
+  // console.log e non console.error: i log di runtime di Hostinger mostrano
+  // solo stdout, e questi sono i messaggi da cui si recuperano le anomalie.
+  if (esitoRegistrazione === 'DA_RICONCILIARE') {
+    console.log(`[Pagamento] Incasso da riconciliare: ${pagamento.id}`);
+    return true;
+  }
+
+  try {
+    const fattura = await generaRicevutaPagamento(pagamento.id);
+    const inviata = await inviaRicevutaAlCliente(pagamento.contratto_eol_id, fattura.fatturaNumero, fattura.pdfPath);
+    if (!inviata) console.log(`[Pagamento] Ricevuta non inviata per incasso ${pagamento.id}`);
+  } catch (err) {
+    console.log(`[Pagamento] Ricevuta da recuperare per incasso ${pagamento.id}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return true;
+}
+
+export async function simulaPagamento(
+  sessionId: string,
+  contrattoEolId: string,
+  metodo: MetodoOnline,
+  esito: 'success' | 'failure',
+): Promise<{ stato: string; fattura_path?: string } | null> {
+  if (!simulazionePagamentiAttiva()) return null;
+
+  const pagamento = await prisma.pagamento.findFirst({
+    where: {
+      session_id: sessionId,
+      contratto_eol_id: contrattoEolId,
+      metodo,
+      contratto_eol: { ambiente: 'TEST' },
+    },
+  });
+  const mock = metodo === 'STRIPE' ? stripeMock : fabrickMock;
+  if (!pagamento || (await mock.verifyPayment(sessionId)).error_message) return null;
+
+  if (pagamento.stato === 'INIZIATO') {
+    mock.simulateOutcome(sessionId, esito === 'success');
+    const verifica = await mock.verifyPayment(sessionId);
+    if (verifica.stato === 'COMPLETED' && verifica.transaction_id) {
+      await registraIncassoOnline(pagamento, verifica.transaction_id);
+    } else if (verifica.stato === 'FAILED') {
+      await prisma.pagamento.updateMany({
+        where: { id: pagamento.id, stato: 'INIZIATO' },
+        data: { stato: 'FALLITO' },
+      });
+    }
+  }
+  const aggiornato = await prisma.pagamento.findUnique({ where: { id: pagamento.id } });
+  return aggiornato ? { stato: aggiornato.stato, fattura_path: aggiornato.fattura_path ?? undefined } : null;
 }

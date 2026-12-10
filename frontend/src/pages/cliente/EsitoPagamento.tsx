@@ -7,7 +7,7 @@
  * riscontro visivo, senza promettere esiti che non abbiamo verificato.
  */
 import { useSearchParams, Link } from 'react-router-dom';
-import { CheckCircle2, XCircle } from 'lucide-react';
+import { Clock3, XCircle } from 'lucide-react';
 
 export default function EsitoPagamento() {
   const [params] = useSearchParams();
@@ -19,20 +19,19 @@ export default function EsitoPagamento() {
         {annullato ? (
           <>
             <XCircle className="w-14 h-14 text-amber-500 mx-auto mb-4" />
-            <h1 className="text-xl font-semibold text-[#1a3a52] mb-2">Pagamento non completato</h1>
+            <h1 className="text-xl font-semibold text-[#1a3a52] mb-2">Procedura di pagamento interrotta</h1>
             <p className="text-gray-600 mb-6">
-              Hai interrotto il pagamento e non è stato addebitato nulla. Puoi riprendere
-              quando vuoi dal link che trovi nella nostra email, oppure scegliere il bonifico bancario.
+              Controlla lo stato aggiornato dal link alla pratica che trovi nella nostra email.
+              Se vedi un addebito e lo stato è ancora in attesa, contattaci prima di riprovare.
             </p>
           </>
         ) : (
           <>
-            <CheckCircle2 className="w-14 h-14 text-green-600 mx-auto mb-4" />
-            <h1 className="text-xl font-semibold text-[#1a3a52] mb-2">Grazie, pagamento ricevuto</h1>
+            <Clock3 className="w-14 h-14 text-blue-600 mx-auto mb-4" />
+            <h1 className="text-xl font-semibold text-[#1a3a52] mb-2">Pagamento in verifica</h1>
             <p className="text-gray-600 mb-6">
-              Stiamo registrando l'incasso: riceverai a breve un'email con la ricevuta in allegato.
-              Se non dovesse arrivare entro qualche minuto, scrivici — l'operazione risulta comunque
-              tracciata e non serve ripeterla.
+              Dopo la conferma dell'incasso ti invieremo la ricevuta via email.
+              Se vedi un addebito e la conferma tarda ad arrivare, contattaci prima di riprovare.
             </p>
           </>
         )}

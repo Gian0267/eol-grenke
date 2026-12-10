@@ -22,10 +22,12 @@ import {
 export class StripeProvider implements PaymentProvider {
   private stripe: Stripe;
   private frontendUrl: string;
+  readonly live: boolean;
 
   constructor(secretKey: string) {
     this.stripe = new Stripe(secretKey);
     this.frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    this.live = /^(sk|rk)_live_/.test(secretKey);
   }
 
   async initiatePayment(
@@ -74,7 +76,7 @@ export class StripeProvider implements PaymentProvider {
 
   async verifyPayment(sessionId: string): Promise<PaymentStatus> {
     try {
-      const s = await this.stripe.checkout.sessions.retrieve(sessionId);
+      const s = await this.leggiSessione(sessionId);
       // payment_status e' 'paid' solo a incasso avvenuto; 'unpaid' copre sia la
       // sessione ancora aperta sia quella scaduta.
       const stato = s.payment_status === 'paid'
@@ -94,6 +96,10 @@ export class StripeProvider implements PaymentProvider {
         error_message: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  leggiSessione(sessionId: string): Promise<Stripe.Checkout.Session> {
+    return this.stripe.checkout.sessions.retrieve(sessionId);
   }
 
   async refundPayment(transactionId: string, amount: number): Promise<RefundResult> {

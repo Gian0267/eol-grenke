@@ -18,7 +18,7 @@ import { MockFeaProvider } from '../providers/signature/fea.provider.js';
 import {
   initiatePayment,
   verifyPayment as verifyPaymentService,
-  handlePaymentCallback,
+  pagamentoOnlineAttivo,
   dichiaraBonifico,
 } from '../services/payment.service.js';
 import { generaConfermaRinnovo, PrequalificazioneRinnovo } from '../services/pdf.service.js';
@@ -876,6 +876,43 @@ async function finestraPagamentoAperta(contratto: { data_scadenza: Date | null; 
   return { aperta: giorniAllaScadenza <= giorniPagamento, data_apertura: dataApertura };
 }
 
+/**
+ * Si puo' aprire un nuovo checkout online per questa pratica?
+ *
+ * E' l'unico posto che lo decide: la guardia di scegli-metodo la applica prima
+ * di creare la sessione, e l'area cliente la legge (da /stato) per sapere se
+ * mostrare la carta. Cosi' il pulsante non promette un pagamento che il server
+ * poi rifiuta.
+ */
+async function verificaAperturaCheckout(
+  contrattoEolId: string | undefined,
+  metodo: 'FABRICK' | 'STRIPE',
+): Promise<{ ok: true; contrattoId: string } | { ok: false; status: 403 | 404 | 409; errore: string }> {
+  const contratto = contrattoEolId ? await prisma.contratto_EOL.findUnique({
+    where: { id: contrattoEolId },
+    include: {
+      decisioni: { where: { opzione_scelta: 'RIACQUISTO' }, select: { id: true }, take: 1 },
+      pagamenti: { where: { stato: { in: ['COMPLETATO', 'DICHIARATO'] } }, select: { id: true }, take: 1 },
+    },
+  }) : null;
+  if (!contratto) return { ok: false, status: 404, errore: 'Pratica non trovata' };
+
+  if (!await pagamentoOnlineAttivo(metodo, contratto.ambiente)) {
+    return { ok: false, status: 403, errore: 'Metodo di pagamento online non disponibile' };
+  }
+
+  if (
+    !['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'].includes(contratto.stato)
+    || contratto.decisioni.length === 0
+    || contratto.pagamenti.length > 0
+    || !(await finestraPagamentoAperta(contratto)).aperta
+  ) {
+    return { ok: false, status: 409, errore: 'Il pagamento online non è disponibile per questa pratica' };
+  }
+
+  return { ok: true, contrattoId: contratto.id };
+}
+
 // GET /api/cliente/decisione/riacquisto/stato — controlla se il pagamento è disponibile
 router.get(
   '/decisione/riacquisto/stato',
@@ -918,7 +955,11 @@ router.get(
 
       const finestra = await finestraPagamentoAperta(contratto);
       if (finestra.aperta) {
-        res.json({ stato: 'PAGAMENTO_DISPONIBILE', decisione_id: decisioneRiacquisto.id });
+        res.json({
+          stato: 'PAGAMENTO_DISPONIBILE',
+          decisione_id: decisioneRiacquisto.id,
+          carta_disponibile: (await verificaAperturaCheckout(contratto.id, 'STRIPE')).ok,
+        });
       } else {
         res.json({
           stato: 'PAGAMENTO_DIFFERITO',
@@ -995,7 +1036,13 @@ router.post(
       }
 
       const { metodo } = parsed.data;
-      const result = await initiatePayment(req.contrattoEolId!, metodo);
+      const apertura = await verificaAperturaCheckout(req.contrattoEolId, metodo);
+      if (!apertura.ok) {
+        res.status(apertura.status).json({ errore: apertura.errore });
+        return;
+      }
+
+      const result = await initiatePayment(apertura.contrattoId, metodo);
 
       res.json({
         success: true,
@@ -1056,7 +1103,11 @@ router.get(
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const session_id = req.params.session_id as string;
-      const result = await verifyPaymentService(session_id);
+      const result = req.contrattoEolId ? await verifyPaymentService(session_id, req.contrattoEolId) : null;
+      if (!result) {
+        res.status(404).json({ errore: 'Pagamento non trovato' });
+        return;
+      }
       res.json(result);
     } catch (err) {
       console.error('[GET /api/cliente/pagamento/:session_id/status] Errore:', err);
