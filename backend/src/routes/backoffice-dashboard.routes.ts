@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { STATI_DA_INCASSARE } from './backoffice-advanced.routes.js';
 import { AuthenticatedRequest, ambienteVista, verifyBackofficeToken } from '../middleware/auth.middleware.js';
 import { prisma } from '../lib/db.js';
+import { whereTermineDaVerificare } from '../services/termine-scelta.service.js';
 
 const router = Router();
 
@@ -289,6 +290,22 @@ router.get('/risk-silence-counts', async (req: AuthenticatedRequest, res: Respon
     res.json({ t50, t40, t35, t50Ids, t40Ids, t35Ids });
   } catch (err) {
     console.error('[risk-silence-counts] Errore:', err);
+    res.status(500).json({ error: 'Errore interno' });
+  }
+});
+
+// GET /api/backoffice/dashboard/termini-da-verificare — pratiche comunicate,
+// ancora senza scelta, il cui termine non e' confermato: lo scheduler non le
+// mette in silenzio, quindi qualcuno deve guardarle (Sprint 1A).
+router.get('/termini-da-verificare', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const pratiche = await prisma.contratto_EOL.findMany({
+      where: { AND: [whereTermineDaVerificare(), { ambiente: ambienteVista(req) }] },
+      select: { id: true },
+    });
+    res.json({ totale: pratiche.length, ids: pratiche.map(p => p.id) });
+  } catch (err) {
+    console.error('[termini-da-verificare] Errore:', err);
     res.status(500).json({ error: 'Errore interno' });
   }
 });

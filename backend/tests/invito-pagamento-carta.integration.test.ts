@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { isolaDaServiziEsterni, verificaIsolamento } from './isolamento-test.js';
 
 const database = process.env.EOL_PAGAMENTI_TEST_DB_URL;
 
@@ -12,16 +13,15 @@ test('invito al pagamento: coordinate del bonifico quando la carta non è dispon
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(url.pathname, '/eol_pagamenti_test');
   assert.equal(url.search, '');
-  process.env.DATABASE_URL = url.href;
-  process.env.STRIPE_SECRET_KEY = 'sk_test_fixture_eol';
-  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_fixture_eol';
-  process.env.JWT_SECRET = 'jwt_fixture_eol';
+  isolaDaServiziEsterni(url.href, {
+    STRIPE_SECRET_KEY: 'sk_test_fixture_eol',
+    STRIPE_WEBHOOK_SECRET: 'whsec_fixture_eol',
+    JWT_SECRET: 'jwt_fixture_eol',
+  });
   // Nessuna email esce: niente Resend né PEC, SMTP verso una porta chiusa
-  for (const v of ['RESEND_API_KEY', 'PEC_USER', 'PEC_PASSWORD', 'TEST_MAIL_REDIRECT', 'SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']) delete process.env[v];
-  process.env.SMTP_HOST = '127.0.0.1';
-  process.env.SMTP_PORT = '1';
 
   const { prisma } = await import('../src/lib/db.js');
+  verificaIsolamento(url.href, ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']);
   const { stripeProvider } = await import('../src/services/payment.service.js');
   const { inviaRichiestaPagamento } = await import('../src/services/scheduler.service.js');
   const config = await import('../src/services/config.service.js');

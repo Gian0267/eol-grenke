@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
+import { isolaDaServiziEsterni, verificaIsolamento } from './isolamento-test.js';
 import bcrypt from 'bcryptjs';
 import express from 'express';
 import session from 'express-session';
@@ -15,9 +16,10 @@ test('accesso amministrativo con sessioni Passport e PostgreSQL locale', { skip:
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(url.pathname, '/eol_admin_test');
   assert.equal(url.search, '');
-  process.env.DATABASE_URL = url.href;
+  isolaDaServiziEsterni(url.href);
 
   const { prisma } = await import('../src/lib/db.js');
+  verificaIsolamento(url.href);
   const { default: authRoutes } = await import('../src/routes/auth.routes.js');
   const { default: adminRoutes } = await import('../src/routes/admin.routes.js');
 

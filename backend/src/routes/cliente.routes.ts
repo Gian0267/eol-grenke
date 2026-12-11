@@ -28,6 +28,14 @@ import { registraEvento } from '../services/audit.service.js';
 import type { Codice_Sconto } from '@prisma/client';
 import { prisma } from '../lib/db.js';
 import { parseBeni, formatBene, formatBeniLista, beniInclusi, beniEsclusi, isRiacquistoParziale } from '../lib/beni.js';
+import { termineRaggiunto } from '../lib/scadenze-eol.js';
+import { termineDellaPratica, FONTE_TERMINE } from '../lib/termine-scelta.js';
+import {
+  richiediTermineAperto,
+  registraSceltaEntroTermine,
+  SceltaRifiutata,
+  rispondiRifiuto,
+} from '../services/termine-scelta.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const router = Router();
@@ -89,11 +97,9 @@ const notificaAgenteContattoTemplate = Handlebars.compile(
 
 const feaProvider = new MockFeaProvider();
 
-// I3 fix: shared deadline calculation
-function calcolaDeadline(dataScadenza: Date): Date {
-  const offsetDays = Number(process.env.JWT_EXPIRES_OFFSET_DAYS || 21);
-  return new Date(dataScadenza.getTime() - offsetDays * 24 * 60 * 60 * 1000);
-}
+// Il termine della scelta non si ricalcola qui: e' quello salvato sulla
+// pratica, lo stesso giorno scritto nell'email e nella PEC (Sprint 1A).
+// Prima era scadenza meno JWT_EXPIRES_OFFSET_DAYS, cioe' la validita' del link.
 
 function formatEur(n: number): string {
   return n.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -135,8 +141,7 @@ router.get('/pratica', verifyClienteToken, async (req: ClienteAuthenticatedReque
     const { importiRiacquisto } = await import('../services/pricing.service.js');
     const importi = await importiRiacquisto(contratto);
 
-    const dataScadenza = new Date(contratto.data_scadenza!);
-    const deadlineDecisione = calcolaDeadline(dataScadenza);
+    const termine = termineDellaPratica(contratto);
 
     const beni = parseBeni(contratto.beni_json);
     // Riacquisto parziale: il backoffice puo' aver escluso dei dispositivi.
@@ -210,7 +215,18 @@ router.get('/pratica', verifyClienteToken, async (req: ClienteAuthenticatedReque
         valore_gift_card: Number(contratto.valore_gift_card),
         abilita_gift_card: abilitaGiftCard,
       },
-      deadline_decisione: deadlineDecisione.toISOString(),
+      // Giorno civile AAAA-MM-GG (ora di Roma), non un istante: il browser del
+      // cliente lo mostra cosi' com'e', in qualunque fuso orario si trovi.
+      deadline_decisione: termine?.ultimoGiorno ?? null,
+      termine_scelta: {
+        ultimo_giorno: termine?.ultimoGiorno ?? null,
+        // Primo istante in cui la scelta non e' piu' accettata.
+        chiusura: termine?.chiusuraEsclusiva.toISOString() ?? null,
+        scaduto: termine ? termineRaggiunto(termine, new Date()) : false,
+        // Pratica storica ancora da verificare: nessuna data da mostrare.
+        da_verificare: !termine && contratto.stato !== 'LISTA_RICEVUTA'
+          && (contratto.termine_scelta_fonte === FONTE_TERMINE.DA_VERIFICARE || !contratto.termine_scelta_giorno),
+      },
     });
   } catch (err) {
     console.error('[GET /api/cliente/pratica] Errore:', err);
@@ -370,6 +386,7 @@ router.post(
   '/decisione/restituzione/inizia',
   otpLimiter,
   verifyClienteToken,
+  richiediTermineAperto(),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = iniziaRestituzioneSchema.safeParse(req.body);
@@ -407,12 +424,12 @@ router.post(
 
       await generateOtp(metodo, destinatario, contratto.ambiente);
 
-      if (contratto.stato !== 'IN_ATTESA_DECISIONE') {
-        await prisma.contratto_EOL.update({
-          where: { id: contratto.id },
-          data: { stato: 'IN_ATTESA_DECISIONE' },
-        });
-      }
+      // Condizionato: se nel frattempo lo scheduler ha marcato il silenzio,
+      // non va riaperto da qui.
+      await prisma.contratto_EOL.updateMany({
+        where: { id: contratto.id, stato: { in: ['COMUNICAZIONE_INVIATA', 'LISTA_RICEVUTA'] } },
+        data: { stato: 'IN_ATTESA_DECISIONE' },
+      });
 
       res.json({ success: true, messaggio: `Codice OTP inviato via ${metodo}`, destinatario_mascherato: destinatario.replace(/(.{3}).*(@.*)/, '$1***$2') });
     } catch (err) {
@@ -431,6 +448,7 @@ const confermaRestituzioneSchema = z.object({
 router.post(
   '/decisione/restituzione/conferma',
   verifyClienteToken,
+  richiediTermineAperto(),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = confermaRestituzioneSchema.safeParse(req.body);
@@ -473,20 +491,22 @@ router.post(
         metodo, opzione: 'RESTITUZIONE',
       });
 
-      const decisione = await prisma.decisione_Cliente.create({
-        data: {
-          contratto_eol_id: contratto.id,
-          opzione_scelta: 'RESTITUZIONE',
-          otp_verificato: true,
-          otp_metodo: metodo,
-          ip_address: ip,
-          user_agent: userAgent,
-        },
-      });
-
-      await prisma.contratto_EOL.update({
-        where: { id: contratto.id },
-        data: { stato: 'CHIUSA_RESTITUZIONE_CONFERMATA' },
+      const decisione = await registraSceltaEntroTermine(contratto.id, {}, async tx => {
+        const d = await tx.decisione_Cliente.create({
+          data: {
+            contratto_eol_id: contratto.id,
+            opzione_scelta: 'RESTITUZIONE',
+            otp_verificato: true,
+            otp_metodo: metodo,
+            ip_address: ip,
+            user_agent: userAgent,
+          },
+        });
+        await tx.contratto_EOL.update({
+          where: { id: contratto.id },
+          data: { stato: 'CHIUSA_RESTITUZIONE_CONFERMATA' },
+        });
+        return d;
       });
 
       await registraEvento(contratto.id, 'CLIENTE', contratto.cliente_id, 'DECISIONE_PRESA', {
@@ -548,6 +568,7 @@ router.post(
         pdf_hash: hash,
       });
     } catch (err) {
+      if (err instanceof SceltaRifiutata) { rispondiRifiuto(res, err); return; }
       console.error('[POST /api/cliente/decisione/restituzione/conferma] Errore:', err);
       res.status(500).json({ errore: 'Errore interno' });
     }
@@ -595,6 +616,7 @@ router.post(
   '/decisione/riacquisto/inizia',
   otpLimiter,
   verifyClienteToken,
+  richiediTermineAperto({ riacquistoGiaAvviato: true }),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = iniziaRiacquistoSchema.safeParse(req.body);
@@ -635,23 +657,30 @@ router.post(
 
         const { agenteAssegnatoId } = await assegnaPratica(contratto.id);
 
-        await prisma.richiesta_Contatto.create({
-          data: {
-            contratto_eol_id: contratto.id,
-            origine: 'STEP_PRE_PAGAMENTO',
-            nome_referente: nome,
-            telefono,
-            giorno_preferito: giorno_preferito || '',
-            fascia_oraria: fascia_oraria || 'INDIFFERENTE',
-            agente_assegnato_id: agenteAssegnatoId,
-            stato: 'DA_GESTIRE',
+        // E' gia' la scelta di acquistare (manca la telefonata): si registra
+        // sotto lucchetto, come le altre scelte.
+        await registraSceltaEntroTermine(
+          contratto.id,
+          { riacquistoGiaAvviato: true, ammettiDecisioneEsistente: true },
+          async tx => {
+            await tx.richiesta_Contatto.create({
+              data: {
+                contratto_eol_id: contratto.id,
+                origine: 'STEP_PRE_PAGAMENTO',
+                nome_referente: nome,
+                telefono,
+                giorno_preferito: giorno_preferito || '',
+                fascia_oraria: fascia_oraria || 'INDIFFERENTE',
+                agente_assegnato_id: agenteAssegnatoId,
+                stato: 'DA_GESTIRE',
+              },
+            });
+            await tx.contratto_EOL.update({
+              where: { id: contratto.id },
+              data: { stato: 'RIACQUISTO_IN_ATTESA_CHIAMATA' },
+            });
           },
-        });
-
-        await prisma.contratto_EOL.update({
-          where: { id: contratto.id },
-          data: { stato: 'RIACQUISTO_IN_ATTESA_CHIAMATA' },
-        });
+        );
 
         // Notifica agente
         if (agenteAssegnatoId) {
@@ -685,13 +714,12 @@ router.post(
           messaggio: 'Ti contatteremo a breve. Riceverai un\'email per riprendere il pagamento.',
         });
       } else {
-        // choice === 'procedi'
-        if (contratto.stato !== 'IN_ATTESA_DECISIONE') {
-          await prisma.contratto_EOL.update({
-            where: { id: contratto.id },
-            data: { stato: 'IN_ATTESA_DECISIONE' },
-          });
-        }
+        // choice === 'procedi'. Condizionato: una pratica appena marcata in
+        // silenzio non va riaperta da qui.
+        await prisma.contratto_EOL.updateMany({
+          where: { id: contratto.id, stato: { in: ['COMUNICAZIONE_INVIATA', 'LISTA_RICEVUTA', 'DECISIONE_RIACQUISTO'] } },
+          data: { stato: 'IN_ATTESA_DECISIONE' },
+        });
 
         const { importiRiacquisto } = await import('../services/pricing.service.js');
         const importiRic = await importiRiacquisto(contratto);
@@ -709,6 +737,7 @@ router.post(
         });
       }
     } catch (err) {
+      if (err instanceof SceltaRifiutata) { rispondiRifiuto(res, err); return; }
       console.error('[POST /api/cliente/decisione/riacquisto/inizia] Errore:', err);
       res.status(500).json({ errore: 'Errore interno' });
     }
@@ -782,6 +811,7 @@ const confermaTcSchema = z.object({
 router.post(
   '/decisione/riacquisto/conferma-tc',
   verifyClienteToken,
+  richiediTermineAperto({ riacquistoGiaAvviato: true }),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = confermaTcSchema.safeParse(req.body);
@@ -817,21 +847,27 @@ router.post(
         metodo, opzione: 'RIACQUISTO',
       });
 
-      const decisione = await prisma.decisione_Cliente.create({
-        data: {
-          contratto_eol_id: contratto.id,
-          opzione_scelta: 'RIACQUISTO',
-          otp_verificato: true,
-          otp_metodo: metodo,
-          ip_address: ip,
-          user_agent: userAgent,
+      const decisione = await registraSceltaEntroTermine(
+        contratto.id,
+        { riacquistoGiaAvviato: true, ammettiDecisioneEsistente: true },
+        async tx => {
+          const d = await tx.decisione_Cliente.create({
+            data: {
+              contratto_eol_id: contratto.id,
+              opzione_scelta: 'RIACQUISTO',
+              otp_verificato: true,
+              otp_metodo: metodo,
+              ip_address: ip,
+              user_agent: userAgent,
+            },
+          });
+          await tx.contratto_EOL.update({
+            where: { id: contratto.id },
+            data: { stato: 'DECISIONE_RIACQUISTO_IN_CORSO' },
+          });
+          return d;
         },
-      });
-
-      await prisma.contratto_EOL.update({
-        where: { id: contratto.id },
-        data: { stato: 'DECISIONE_RIACQUISTO_IN_CORSO' },
-      });
+      );
 
       await registraEvento(contratto.id, 'CLIENTE', contratto.cliente_id, 'DECISIONE_PRESA', {
         opzione: 'RIACQUISTO', decisione_id: decisione.id, ip,
@@ -851,6 +887,7 @@ router.post(
         });
       }
     } catch (err) {
+      if (err instanceof SceltaRifiutata) { rispondiRifiuto(res, err); return; }
       console.error('[POST /api/cliente/decisione/riacquisto/conferma-tc] Errore:', err);
       res.status(500).json({ errore: 'Errore interno' });
     }
@@ -983,6 +1020,7 @@ router.post(
   '/decisione/riacquisto/richiedi-otp',
   otpLimiter,
   verifyClienteToken,
+  richiediTermineAperto({ riacquistoGiaAvviato: true }),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = richiediOtpRiacquistoSchema.safeParse(req.body);
@@ -1162,6 +1200,7 @@ router.post(
   otpLimiter,
   verifyClienteToken,
   verificaOpzioneRinnovoAttiva,
+  richiediTermineAperto(),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = iniziaRinnovoSchema.safeParse(req.body);
@@ -1201,12 +1240,12 @@ router.post(
 
       await generateOtp(metodo_otp, destinatario, contratto.ambiente);
 
-      if (contratto.stato !== 'IN_ATTESA_DECISIONE') {
-        await prisma.contratto_EOL.update({
-          where: { id: contratto.id },
-          data: { stato: 'IN_ATTESA_DECISIONE' },
-        });
-      }
+      // Condizionato: se nel frattempo lo scheduler ha marcato il silenzio,
+      // non va riaperto da qui.
+      await prisma.contratto_EOL.updateMany({
+        where: { id: contratto.id, stato: { in: ['COMUNICAZIONE_INVIATA', 'LISTA_RICEVUTA'] } },
+        data: { stato: 'IN_ATTESA_DECISIONE' },
+      });
 
       res.json({
         success: true,
@@ -1234,6 +1273,7 @@ router.post(
   '/decisione/rinnovo/conferma',
   verifyClienteToken,
   verificaOpzioneRinnovoAttiva,
+  richiediTermineAperto(),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = confermaRinnovoSchema.safeParse(req.body);
@@ -1286,27 +1326,29 @@ router.post(
         note,
       };
 
-      const decisione = await prisma.decisione_Cliente.create({
-        data: {
-          contratto_eol_id: contratto.id,
-          opzione_scelta: 'RINNOVO',
-          otp_verificato: true,
-          otp_metodo: metodo_otp,
-          ip_address: ip,
-          user_agent: userAgent,
-          note_cliente: JSON.stringify(prequalificazione),
-        },
-      });
-
-      // Assegna agente
+      // Assegna agente (sola lettura: resta fuori dal lucchetto)
       const { agenteAssegnatoId, motivoAssegnazione } = await assegnaPratica(contratto.id);
 
-      await prisma.contratto_EOL.update({
-        where: { id: contratto.id },
-        data: {
-          stato: 'DECISIONE_RINNOVO',
-          agente_assegnato_id: agenteAssegnatoId,
-        },
+      const decisione = await registraSceltaEntroTermine(contratto.id, {}, async tx => {
+        const d = await tx.decisione_Cliente.create({
+          data: {
+            contratto_eol_id: contratto.id,
+            opzione_scelta: 'RINNOVO',
+            otp_verificato: true,
+            otp_metodo: metodo_otp,
+            ip_address: ip,
+            user_agent: userAgent,
+            note_cliente: JSON.stringify(prequalificazione),
+          },
+        });
+        await tx.contratto_EOL.update({
+          where: { id: contratto.id },
+          data: {
+            stato: 'DECISIONE_RINNOVO',
+            agente_assegnato_id: agenteAssegnatoId,
+          },
+        });
+        return d;
       });
 
       // Genera PDF conferma rinnovo
@@ -1404,6 +1446,7 @@ router.post(
         valore_gift_card: Number(contratto.valore_gift_card),
       });
     } catch (err) {
+      if (err instanceof SceltaRifiutata) { rispondiRifiuto(res, err); return; }
       console.error('[POST /api/cliente/decisione/rinnovo/conferma] Errore:', err);
       res.status(500).json({ errore: 'Errore interno' });
     }
@@ -1427,6 +1470,7 @@ router.post(
   otpLimiter,
   verifyClienteToken,
   verificaOpzioneRinnovoAttiva,
+  richiediTermineAperto(),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = iniziaRinnovoCompletoSchema.safeParse(req.body);
@@ -1466,12 +1510,12 @@ router.post(
 
       await generateOtp(metodo_otp, destinatario, contratto.ambiente);
 
-      if (contratto.stato !== 'IN_ATTESA_DECISIONE') {
-        await prisma.contratto_EOL.update({
-          where: { id: contratto.id },
-          data: { stato: 'IN_ATTESA_DECISIONE' },
-        });
-      }
+      // Condizionato: se nel frattempo lo scheduler ha marcato il silenzio,
+      // non va riaperto da qui.
+      await prisma.contratto_EOL.updateMany({
+        where: { id: contratto.id, stato: { in: ['COMUNICAZIONE_INVIATA', 'LISTA_RICEVUTA'] } },
+        data: { stato: 'IN_ATTESA_DECISIONE' },
+      });
 
       res.json({
         success: true,
@@ -1500,6 +1544,7 @@ router.post(
   '/decisione/rinnovo-completo/conferma',
   verifyClienteToken,
   verificaOpzioneRinnovoAttiva,
+  richiediTermineAperto(),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = confermaRinnovoCompletoSchema.safeParse(req.body);
@@ -1555,8 +1600,17 @@ router.post(
       // Crea DUE decisioni in una transazione: una per i beni, una per il rinnovo
       const opzioneBeni = scelta_beni === 'TENGO' ? 'RINNOVO_RIACQUISTO_BENI' : 'RINNOVO_RESTITUZIONE_BENI';
 
-      const [decisioneBeni, decisioneRinnovo] = await prisma.$transaction([
-        prisma.decisione_Cliente.create({
+      // Si congela il prezzo EFFETTIVO, sconto compreso: e' quello su cui
+      // il cliente ha deciso, non il listino.
+      const notaBeni = scelta_beni === 'TENGO'
+        ? JSON.stringify({ prezzo_riacquisto: (await (await import('../services/pricing.service.js')).prezzoRiacquisto(contratto)).netto })
+        : null;
+
+      // Assegna agente (sola lettura: resta fuori dal lucchetto)
+      const { agenteAssegnatoId, motivoAssegnazione } = await assegnaPratica(contratto.id);
+
+      const [decisioneBeni, decisioneRinnovo] = await registraSceltaEntroTermine(contratto.id, {}, async tx => {
+        const beni = await tx.decisione_Cliente.create({
           data: {
             contratto_eol_id: contratto.id,
             opzione_scelta: opzioneBeni,
@@ -1564,14 +1618,10 @@ router.post(
             otp_metodo: metodo_otp,
             ip_address: ip,
             user_agent: userAgent,
-            // Si congela il prezzo EFFETTIVO, sconto compreso: e' quello su cui
-            // il cliente ha deciso, non il listino.
-            note_cliente: scelta_beni === 'TENGO'
-              ? JSON.stringify({ prezzo_riacquisto: (await (await import('../services/pricing.service.js')).prezzoRiacquisto(contratto)).netto })
-              : null,
+            note_cliente: notaBeni,
           },
-        }),
-        prisma.decisione_Cliente.create({
+        });
+        const rinnovo = await tx.decisione_Cliente.create({
           data: {
             contratto_eol_id: contratto.id,
             opzione_scelta: 'RINNOVO',
@@ -1581,18 +1631,15 @@ router.post(
             user_agent: userAgent,
             note_cliente: JSON.stringify(prequalificazione),
           },
-        }),
-      ]);
-
-      // Assegna agente
-      const { agenteAssegnatoId, motivoAssegnazione } = await assegnaPratica(contratto.id);
-
-      await prisma.contratto_EOL.update({
-        where: { id: contratto.id },
-        data: {
-          stato: 'DECISIONE_RINNOVO',
-          agente_assegnato_id: agenteAssegnatoId,
-        },
+        });
+        await tx.contratto_EOL.update({
+          where: { id: contratto.id },
+          data: {
+            stato: 'DECISIONE_RINNOVO',
+            agente_assegnato_id: agenteAssegnatoId,
+          },
+        });
+        return [beni, rinnovo] as const;
       });
 
       // Genera PDF conferma rinnovo
@@ -1710,6 +1757,7 @@ router.post(
         ...pagamento_info,
       });
     } catch (err) {
+      if (err instanceof SceltaRifiutata) { rispondiRifiuto(res, err); return; }
       console.error('[POST /api/cliente/decisione/rinnovo-completo/conferma] Errore:', err);
       res.status(500).json({ errore: 'Errore interno' });
     }
@@ -1727,6 +1775,7 @@ const decisioneContattoSchema = z.object({
 router.post(
   '/decisione/contatto',
   verifyClienteToken,
+  richiediTermineAperto(),
   async (req: ClienteAuthenticatedRequest, res: Response) => {
     try {
       const parsed = decisioneContattoSchema.safeParse(req.body);
@@ -1763,43 +1812,42 @@ router.post(
       const ip = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || 'unknown';
       const userAgent = req.headers['user-agent'] || 'unknown';
 
-      // Crea Decisione_Cliente
-      const decisione = await prisma.decisione_Cliente.create({
-        data: {
-          contratto_eol_id: contratto.id,
-          opzione_scelta: 'CONTATTO',
-          otp_verificato: false,
-          ip_address: ip,
-          user_agent: userAgent,
-          note_cliente: note || null,
-        },
-      });
-
-      // Assegna agente
+      // Assegna agente (sola lettura: resta fuori dal lucchetto)
       const { agenteAssegnatoId, motivoAssegnazione } = await assegnaPratica(contratto.id);
 
-      // Crea Richiesta_Contatto
-      await prisma.richiesta_Contatto.create({
-        data: {
-          contratto_eol_id: contratto.id,
-          origine: 'OPZIONE_CONTATTO_PERSONALIZZATO',
-          nome_referente: contratto.cliente.referente_nome || contratto.cliente.ragione_sociale,
-          telefono: contratto.cliente.telefono || '',
-          fascia_oraria,
-          modalita_preferita,
-          note: note || null,
-          agente_assegnato_id: agenteAssegnatoId,
-          stato: 'DA_GESTIRE',
-        },
-      });
-
-      // Aggiorna stato pratica
-      await prisma.contratto_EOL.update({
-        where: { id: contratto.id },
-        data: {
-          stato: 'DECISIONE_CONTATTO',
-          agente_assegnato_id: agenteAssegnatoId,
-        },
+      // Decisione, richiesta di contatto e stato insieme, sotto lucchetto
+      const decisione = await registraSceltaEntroTermine(contratto.id, {}, async tx => {
+        const d = await tx.decisione_Cliente.create({
+          data: {
+            contratto_eol_id: contratto.id,
+            opzione_scelta: 'CONTATTO',
+            otp_verificato: false,
+            ip_address: ip,
+            user_agent: userAgent,
+            note_cliente: note || null,
+          },
+        });
+        await tx.richiesta_Contatto.create({
+          data: {
+            contratto_eol_id: contratto.id,
+            origine: 'OPZIONE_CONTATTO_PERSONALIZZATO',
+            nome_referente: contratto.cliente.referente_nome || contratto.cliente.ragione_sociale,
+            telefono: contratto.cliente.telefono || '',
+            fascia_oraria,
+            modalita_preferita,
+            note: note || null,
+            agente_assegnato_id: agenteAssegnatoId,
+            stato: 'DA_GESTIRE',
+          },
+        });
+        await tx.contratto_EOL.update({
+          where: { id: contratto.id },
+          data: {
+            stato: 'DECISIONE_CONTATTO',
+            agente_assegnato_id: agenteAssegnatoId,
+          },
+        });
+        return d;
       });
 
       // Notifica agente assegnato
@@ -1850,6 +1898,7 @@ router.post(
         decisione_id: decisione.id,
       });
     } catch (err) {
+      if (err instanceof SceltaRifiutata) { rispondiRifiuto(res, err); return; }
       console.error('[POST /api/cliente/decisione/contatto] Errore:', err);
       res.status(500).json({ errore: 'Errore interno' });
     }

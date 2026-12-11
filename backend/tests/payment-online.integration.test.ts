@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
+import { isolaDaServiziEsterni, verificaIsolamento } from './isolamento-test.js';
 import type Stripe from 'stripe';
 
 const database = process.env.EOL_PAGAMENTI_TEST_DB_URL;
@@ -11,12 +12,10 @@ test('incassi online con PostgreSQL locale e risposte Stripe sintetiche', { skip
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(url.pathname, '/eol_pagamenti_test');
   assert.equal(url.search, '');
-  process.env.DATABASE_URL = url.href;
-  process.env.STRIPE_SECRET_KEY = 'sk_test_fixture_eol';
-  delete process.env.SUPABASE_URL;
-  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  isolaDaServiziEsterni(url.href, { STRIPE_SECRET_KEY: 'sk_test_fixture_eol' });
 
   const { prisma } = await import('../src/lib/db.js');
+  verificaIsolamento(url.href, ['STRIPE_SECRET_KEY']);
   const { gestisciWebhookStripe, verifyPayment, stripeProvider, confermaBonificoRicevuto, metodoOnlineDisponibile } =
     await import('../src/services/payment.service.js');
   assert.ok(stripeProvider);

@@ -160,6 +160,15 @@ interface Pratica {
   proposta_noleggio_inviata: string | null;
   beni_json: string;
   giorni_a_scadenza: number;
+  termine_scelta?: {
+    giorno: string | null;
+    fonte: string | null;
+    nota: string | null;
+    fissato_il: string | null;
+    chiusura: string | null;
+    scaduto: boolean;
+    da_verificare: boolean;
+  };
   cliente: Cliente;
   agente_assegnato: Agente | null;
   agente_originario: AgenteOriginario | null;
@@ -306,6 +315,12 @@ function parseBeni(json: string): string[] {
 /*  Modal wrapper                                                      */
 /* ------------------------------------------------------------------ */
 
+/** '2026-12-11' → '11/12/2026': un giorno civile, senza passare da un istante. */
+function formatGiorno(giorno: string): string {
+  const [a, m, g] = giorno.split('-');
+  return `${g}/${m}/${a}`;
+}
+
 function Modal({
   open,
   title,
@@ -430,6 +445,8 @@ export default function PraticaDettaglio() {
 
   // Prezzo di riacquisto su misura (solo prima della comunicazione iniziale)
   const [prezzoSuMisura, setPrezzoSuMisura] = useState('');
+  // Verifica del termine di scelta di una pratica storica (Sprint 1A)
+  const [giornoTermine, setGiornoTermine] = useState('');
 
   async function salvaNote() {
     setSalvandoNote(true);
@@ -716,6 +733,52 @@ export default function PraticaDettaglio() {
           </span>
         </div>
       </div>
+
+      {/* ---- Termine per la scelta (Sprint 1A) ---- */}
+      {pratica.termine_scelta && (pratica.termine_scelta.giorno || pratica.termine_scelta.da_verificare) && (() => {
+        const t = pratica.termine_scelta!;
+        const puoVerificare = ['BACKOFFICE_INTERNO', 'ADMIN'].includes(utente?.ruolo || '')
+          && t.fonte !== 'NUOVO_INVIO_T30' && (t.da_verificare || !!t.fonte);
+        const fonti: Record<string, string> = {
+          NUOVO_INVIO_T30: 'fissato al primo invio (T-30)',
+          COMUNICAZIONE_STORICA: 'letto nelle comunicazioni inviate',
+          VERIFICATO_BACKOFFICE: 'verificato dal backoffice',
+          DA_VERIFICARE: 'da verificare',
+        };
+        return (
+          <div className={`mb-6 rounded-lg border px-4 py-3 text-sm ${t.da_verificare ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-border bg-white text-graphite'}`}>
+            <div className="flex items-start justify-between gap-4 flex-wrap">
+              <div>
+                {t.da_verificare ? (
+                  <p className="font-medium">
+                    Termine per la scelta da verificare — finché non è confermato la pratica non va in silenzio automatico
+                    e non riceve solleciti né reinvii.
+                  </p>
+                ) : (
+                  <p>
+                    Termine per la scelta: <strong>{t.giorno ? formatGiorno(t.giorno) : '—'}</strong> (incluso, ora di Roma)
+                    {' — '}{fonti[t.fonte || ''] || t.fonte}
+                    {t.scaduto && <span className="ml-2 text-red-600 font-medium">trascorso</span>}
+                  </p>
+                )}
+                {t.nota && <p className="text-xs mt-1 opacity-80">{t.nota}</p>}
+              </div>
+              {puoVerificare && (
+                <button
+                  onClick={() => {
+                    setGiornoTermine(t.giorno || '');
+                    setMotivazione('');
+                    openModal('termine-scelta');
+                  }}
+                  className="px-3 py-1.5 text-xs rounded-lg border border-current hover:bg-white/60"
+                >
+                  {t.da_verificare ? 'Conferma termine' : 'Correggi termine'}
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ---- Layout: tabs + sidebar ---- */}
       <div className="flex flex-col lg:flex-row gap-6">
@@ -1299,6 +1362,57 @@ export default function PraticaDettaglio() {
           >
             {actionLoading && <Loader2 className="w-4 h-4 animate-spin" />}
             Salva
+          </button>
+        </div>
+      </Modal>
+
+      {/* Termine per la scelta: conferma del giorno comunicato (Sprint 1A) */}
+      <Modal open={modalOpen === 'termine-scelta'} title="Termine per la scelta" onClose={() => setModalOpen(null)}>
+        <p className="text-sm text-stone mb-4">
+          Indica il giorno che <strong>{pratica.cliente.ragione_sociale}</strong> ha letto come ultimo utile nella
+          comunicazione davvero inviata (email, PEC o sollecito: si trovano nella Timeline). La scelta resta possibile
+          fino alla fine di quel giorno, ora di Roma; dopo, lo scheduler potrà marcare il silenzio.
+        </p>
+        <div className="space-y-3 mb-4">
+          <div>
+            <label className="block text-sm font-medium text-graphite mb-1">Ultimo giorno comunicato *</label>
+            <input
+              type="date"
+              value={giornoTermine}
+              onChange={(e) => setGiornoTermine(e.target.value)}
+              className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-flex/30"
+            />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-graphite mb-1">Dove è scritto *</label>
+            <textarea
+              value={motivazione}
+              onChange={(e) => setMotivazione(e.target.value)}
+              rows={3}
+              placeholder="Es. PEC del 10/09/2026: 'Termine per la scelta: 11/12/2026'"
+              className="w-full border border-border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-flex/30 resize-none"
+            />
+          </div>
+        </div>
+        <div className="flex justify-end gap-3">
+          <button
+            onClick={() => setModalOpen(null)}
+            className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-paper"
+          >
+            Annulla
+          </button>
+          <button
+            disabled={actionLoading || !/^\d{4}-\d{2}-\d{2}$/.test(giornoTermine) || motivazione.trim().length < 5}
+            onClick={() =>
+              doAction(`/api/backoffice/pratiche-dettaglio/${id}/termine-scelta`, {
+                giorno: giornoTermine,
+                motivazione: motivazione.trim(),
+              })
+            }
+            className="px-4 py-2 text-sm rounded-lg bg-flex text-white hover:bg-flex-dark disabled:opacity-50 flex items-center gap-2"
+          >
+            {actionLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+            Conferma termine
           </button>
         </div>
       </Modal>

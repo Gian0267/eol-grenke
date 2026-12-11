@@ -13,11 +13,13 @@ import { variabiliSconto } from '../lib/sconto-nuovo-noleggio.js';
 import * as configService from './config.service.js';
 import { importiRiacquisto, prezzoRiacquisto, dataLimiteSconto } from './pricing.service.js';
 import { pagamentoOnlineAttivo as pagamentoOnlineAttivoPer } from './payment.service.js';
+import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
+import { formatGiornoIt, termineDellaPratica, ultimoGiornoPagamento } from '../lib/termine-scelta.js';
+import { giorniTerminePagamento, marcaSilenzioSeAncoraSenzaScelta, scadenzaLinkPratica, STATO_SILENZIO } from './termine-scelta.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
-const JWT_EXPIRES_OFFSET_DAYS = Number(process.env.JWT_EXPIRES_OFFSET_DAYS || 21);
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 // L'opt-out e' una rotta del backend, che in produzione serve anche il
 // frontend sullo stesso origin; in sviluppo Vite fa da proxy su /api. Usare
@@ -84,6 +86,10 @@ export interface SchedulerReport {
   escalation_creati: number;
   escalation_skippati: number;
   silenzio_marcati: number;
+  /** Termine raggiunto ma, al momento di scrivere, la pratica aveva gia' una scelta. */
+  silenzio_evitati_scelta_arrivata: number;
+  /** Pratiche comunicate senza termine confermato: niente silenzio automatico. */
+  silenzio_sospesi_termine_da_verificare: number;
   inviti_pagamento_inviati: number;
   codici_sconto_scaduti: number;
   errori: string[];
@@ -101,6 +107,8 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
     escalation_creati: 0,
     escalation_skippati: 0,
     silenzio_marcati: 0,
+    silenzio_evitati_scelta_arrivata: 0,
+    silenzio_sospesi_termine_da_verificare: 0,
     inviti_pagamento_inviati: 0,
     codici_sconto_scaduti: 0,
     errori: [],
@@ -109,7 +117,13 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
   const SOLLECITO_MAP = new Map<number, SollecitoEntry & { compiledTemplate: HandlebarsTemplateDelegate }>();
   const ESCALATION_MAP = new Map<number, EscalationEntry & { scriptText: string }>();
   let notificaAgenteTemplate: HandlebarsTemplateDelegate;
-  let deadlineGiorni: number;
+  // Soglia TEMPORANEA in giorni (timeline.deadline_decisione, portata a 20 in
+  // produzione il 10/12/2026). Non e' piu' la regola: la regola e' il termine
+  // salvato sulla pratica. Resta come freno aggiuntivo e separato: il silenzio
+  // richiede termine raggiunto E giorni a scadenza <= soglia. Con 30 non frena
+  // mai (ogni termine e' al piu' T-30); va riportata a 30 solo dopo aver
+  // verificato le date storiche.
+  let sogliaSilenzioGiorni: number;
 
   try {
     for (const def of SOLLECITO_DEFS) {
@@ -123,7 +137,7 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
       const scriptText = await loadScriptFromDb(def.scriptKey);
       ESCALATION_MAP.set(giorni, { ...def, scriptText });
     }
-    deadlineGiorni = await configService.getNumero('timeline.deadline_decisione', 30);
+    sogliaSilenzioGiorni = await configService.getNumero('timeline.deadline_decisione', 30);
   } catch (err) {
     const msg = `Errore caricamento template: ${err instanceof Error ? err.message : String(err)}`;
     report.errori.push(msg);
@@ -149,12 +163,19 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
   for (const pratica of pratiche) {
     if (!pratica.data_scadenza) continue;
     const giorni = diffDays(pratica.data_scadenza, oggi);
-    console.log(`[Scheduler] Pratica ${pratica.contratto_nsm_id}: ${giorni} giorni a scadenza`);
+    const termine = termineDellaPratica(pratica);
+    console.log(`[Scheduler] Pratica ${pratica.contratto_nsm_id}: ${giorni} giorni a scadenza, termine scelta ${termine?.ultimoGiorno ?? 'da verificare'}`);
 
     // --- SOLLECITI EMAIL ---
     const sollecitoCfg = SOLLECITO_MAP.get(giorni);
     if (sollecitoCfg) {
-      if (pratica.cliente.opt_out_comunicazioni) {
+      if (!termine || termineRaggiunto(termine, oggi)) {
+        // Un sollecito ripete il termine: non si manda con un giorno incerto
+        // ne' con uno gia' passato. Il recupero dei solleciti saltati e' lo
+        // Sprint 1B.
+        console.log(`[Scheduler] Skip sollecito ${sollecitoCfg.tipo} per ${pratica.contratto_nsm_id}: termine ${termine ? 'trascorso' : 'da verificare'}`);
+        report.solleciti_skippati++;
+      } else if (pratica.cliente.opt_out_comunicazioni) {
         console.log(`[Scheduler] Skip sollecito ${sollecitoCfg.tipo} per ${pratica.contratto_nsm_id}: opt-out`);
         report.solleciti_skippati++;
       } else {
@@ -171,7 +192,7 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
           report.solleciti_skippati++;
         } else {
           try {
-            await inviaSollecito(pratica, { tipo: sollecitoCfg.tipo, template: sollecitoCfg.emailKey, numero: sollecitoCfg.numero }, sollecitoCfg.compiledTemplate);
+            await inviaSollecito(pratica, termine, { tipo: sollecitoCfg.tipo, template: sollecitoCfg.emailKey, numero: sollecitoCfg.numero }, sollecitoCfg.compiledTemplate);
             report.solleciti_inviati++;
           } catch (err) {
             const msg = `Errore sollecito ${sollecitoCfg.tipo} per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
@@ -212,20 +233,31 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
       }
     }
 
-    // --- DEADLINE SILENZIO ---
-    if (giorni <= deadlineGiorni) {
+    // --- TERMINE SCELTA → SILENZIO ---
+    // Solo a termine raggiunto (mezzanotte di Roma dopo l'ultimo giorno) e
+    // solo se la pratica e' ancora senza scelta nel momento in cui si scrive.
+    if (!termine) {
       if (pratica.decisioni.length === 0) {
-        const giàMarcato = pratica.stato === 'SILENZIO_PERDITA_DEFINITIVA';
-        if (!giàMarcato) {
-          try {
-            await marcaSilenzio(pratica);
-            report.silenzio_marcati++;
-          } catch (err) {
-            const msg = `Errore silenzio per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
-            report.errori.push(msg);
-            console.error(`[Scheduler] ${msg}`);
-          }
+        console.log(`[Scheduler] Silenzio sospeso per ${pratica.contratto_nsm_id}: termine della scelta da verificare`);
+        report.silenzio_sospesi_termine_da_verificare++;
+      }
+    } else if (
+      termineRaggiunto(termine, oggi)
+      && giorni <= sogliaSilenzioGiorni
+      && pratica.decisioni.length === 0
+      && pratica.stato !== STATO_SILENZIO
+    ) {
+      try {
+        if (await marcaSilenzio(pratica, termine)) {
+          report.silenzio_marcati++;
+        } else {
+          console.log(`[Scheduler] Silenzio NON marcato per ${pratica.contratto_nsm_id}: nel frattempo e' arrivata una scelta`);
+          report.silenzio_evitati_scelta_arrivata++;
         }
+      } catch (err) {
+        const msg = `Errore silenzio per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
+        report.errori.push(msg);
+        console.error(`[Scheduler] ${msg}`);
       }
     }
   }
@@ -332,18 +364,25 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
  * scaduto, ogni link successivo porterebbe il cliente alla pagina "Termini di
  * gestione scaduti" invece che alla sua pratica.
  *
- * Non estende mai oltre la finestra di gestione: se T-offset e' gia' passato
- * restituisce null, perche' a quel punto un link non deve piu' funzionare.
+ * Non estende mai oltre la finestra di gestione (il piu' tardi fra scadenza
+ * meno JWT_EXPIRES_OFFSET_DAYS e fine del giorno di scelta): se e' gia'
+ * passata restituisce null, perche' a quel punto un link non deve funzionare.
  */
 async function tokenClienteValido(pratica: any): Promise<string | null> {
   if (!pratica.data_scadenza) return null;
-  const exp = Math.floor((new Date(pratica.data_scadenza).getTime() - JWT_EXPIRES_OFFSET_DAYS * 86400000) / 1000);
+  const exp = Math.floor((await scadenzaLinkPratica(new Date(pratica.data_scadenza), termineDellaPratica(pratica))).getTime() / 1000);
   if (exp * 1000 <= Date.now()) return null;
 
   if (pratica.token_accesso_cliente) {
     try {
-      jwt.verify(pratica.token_accesso_cliente, JWT_SECRET);
-      return pratica.token_accesso_cliente;
+      const salvato = jwt.verify(pratica.token_accesso_cliente, JWT_SECRET) as { contratto_eol_id?: string; exp?: number };
+      // Si riusa solo se e' di questa pratica e dura quanto deve: un link
+      // storico che muore prima della fine del giorno di scelta (il T-21
+      // scadeva all'01:00 dell'ultimo giorno) viene sostituito. Il vecchio
+      // resta valido fino alla sua scadenza: nessun link gia' consegnato cambia.
+      if (salvato.contratto_eol_id === pratica.id && (salvato.exp ?? 0) >= exp) {
+        return pratica.token_accesso_cliente;
+      }
     } catch { /* scaduto o non verificabile: se ne conia uno nuovo */ }
   }
 
@@ -362,12 +401,11 @@ async function tokenClienteValido(pratica: any): Promise<string | null> {
 
 async function inviaSollecito(
   pratica: any,
+  termine: TermineScelta,
   cfg: { tipo: string; template: string; numero: number },
   template: HandlebarsTemplateDelegate,
 ): Promise<void> {
   const dataScadenza = new Date(pratica.data_scadenza);
-  const deadlineMs = dataScadenza.getTime() - JWT_EXPIRES_OFFSET_DAYS * 24 * 60 * 60 * 1000;
-  const deadline = new Date(deadlineMs);
 
   const optOutToken = jwt.sign(
     { cliente_id: pratica.cliente_id, action: 'opt-out' },
@@ -411,7 +449,8 @@ async function inviaSollecito(
     valore_gift_card: formatEur(Number(pratica.valore_gift_card)),
     valore_sconto_bronze: formatEur(Number(pratica.valore_gift_card)),
     link_area_cliente: linkAreaCliente,
-    deadline_decisione: formatDate(deadline),
+    // Lo stesso giorno della comunicazione iniziale, letto dalla pratica.
+    deadline_decisione: formatGiornoIt(termine.ultimoGiorno),
     link_opt_out: `${BACKEND_URL}/api/clienti/opt-out?token=${optOutToken}`,
   };
 
@@ -498,12 +537,12 @@ async function creaEscalation(
 
   console.log(`[Scheduler] Task_Escalation ${cfg.tipo} creato per ${pratica.contratto_nsm_id}, assegnato a ${nomeAgente}`);
 
-  if (pratica.stato === 'COMUNICAZIONE_INVIATA') {
-    await prisma.contratto_EOL.update({
-      where: { id: pratica.id },
-      data: { stato: 'IN_ATTESA_DECISIONE' },
-    });
-  }
+  // Condizionato sullo stato attuale, non su quello letto all'inizio del
+  // giro: una scelta arrivata nel frattempo non va riportata indietro.
+  await prisma.contratto_EOL.updateMany({
+    where: { id: pratica.id, stato: 'COMUNICAZIONE_INVIATA' },
+    data: { stato: 'IN_ATTESA_DECISIONE' },
+  });
 
   const colorMap: Record<string, { bg: string; fg: string; label: string }> = {
     T_50: { bg: '#f0fdf4', fg: '#16a34a', label: 'PRIORITÀ NORMALE' },
@@ -529,7 +568,10 @@ async function creaEscalation(
     .replace(/\[CONTRATTO_NSM\]/g, pratica.contratto_nsm_id)
     .replace(/\[BENI\]/g, beniFormatted)
     .replace(/\[DATA_SCADENZA\]/g, formatDate(new Date(pratica.data_scadenza)))
-    .replace(/\[DEADLINE\]/g, formatDate(new Date(new Date(pratica.data_scadenza).getTime() - JWT_EXPIRES_OFFSET_DAYS * 86400000)))
+    .replace(/\[DEADLINE\]/g, (() => {
+      const t = termineDellaPratica(pratica);
+      return t ? formatGiornoIt(t.ultimoGiorno) : 'da verificare in scheda pratica';
+    })())
     .replace(/\[VALORE_GIFT_CARD\]/g, formatEur(Number(pratica.valore_gift_card)))
     .replace(/\[PRICING_RIACQUISTO\]/g, formatEur(Number(pratica.pricing_riacquisto)))
     .replace(/\[EMAIL\]/g, pratica.cliente.email)
@@ -576,16 +618,17 @@ async function creaEscalation(
   }
 }
 
-async function marcaSilenzio(pratica: any): Promise<void> {
-  await prisma.contratto_EOL.update({
-    where: { id: pratica.id },
-    data: { stato: 'SILENZIO_PERDITA_DEFINITIVA' },
-  });
+async function marcaSilenzio(pratica: any, termine: TermineScelta): Promise<boolean> {
+  // Scrittura condizionata: se nel frattempo e' arrivata una scelta non si
+  // marca nulla, e non partono ne' audit ne' avvisi.
+  if (!(await marcaSilenzioSeAncoraSenzaScelta(pratica.id))) return false;
 
   await registraEvento(pratica.id, 'SISTEMA', 'SCHEDULER', 'SILENZIO_DEFINITO', {
     stato_precedente: pratica.stato,
-    stato_nuovo: 'SILENZIO_PERDITA_DEFINITIVA',
-    motivo: 'Nessuna decisione cliente entro deadline T-30',
+    stato_nuovo: STATO_SILENZIO,
+    motivo: `Nessuna scelta entro il termine del ${formatGiornoIt(termine.ultimoGiorno)} (chiuso alle ${termine.chiusuraEsclusiva.toISOString()})`,
+    termine_scelta_giorno: termine.ultimoGiorno,
+    termine_scelta_fonte: pratica.termine_scelta_fonte,
   });
 
   const backofficeUsers = await prisma.utente_NSM.findMany({
@@ -599,7 +642,8 @@ async function marcaSilenzio(pratica: any): Promise<void> {
       <p><strong>Cliente:</strong> ${pratica.cliente.ragione_sociale} (P.IVA ${pratica.cliente.piva})</p>
       <p><strong>Scadenza:</strong> ${formatDate(new Date(pratica.data_scadenza))}</p>
       <p><strong>Monte canoni:</strong> €${formatEur(Number(pratica.monte_canoni))}</p>
-      <p>Il cliente non ha comunicato alcuna decisione entro la deadline. Il contratto proseguirà in proroga automatica Grenke.</p>
+      <p><strong>Termine della scelta:</strong> ${formatGiornoIt(termine.ultimoGiorno)}</p>
+      <p>Il cliente non ha comunicato alcuna decisione entro il termine. Il contratto proseguirà in proroga automatica Grenke.</p>
     `;
     await emailProviderPerAmbiente(pratica.ambiente).send(
       user.email,
@@ -609,6 +653,7 @@ async function marcaSilenzio(pratica: any): Promise<void> {
   }
 
   console.log(`[Scheduler] Pratica ${pratica.contratto_nsm_id} marcata SILENZIO_PERDITA_DEFINITIVA`);
+  return true;
 }
 
 async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean }): Promise<void> {
@@ -638,12 +683,14 @@ async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean 
   // coordinate per il bonifico. Stessa regola della guardia del checkout.
   const pagamentoOnlineAttivo = await pagamentoOnlineAttivoPer('STRIPE', pratica.ambiente);
 
-  // Termine per l'accredito (T-21): oltre questa data scatta la proroga Grenke di 6 mesi
-  const giorniTermine = await configService.getNumero('timeline.termine_accredito_bonifico', 21);
-  const dataTermine = new Date(new Date(pratica.data_scadenza).getTime() - giorniTermine * 24 * 60 * 60 * 1000);
+  // Termine per l'accredito (T-21): oltre questa data scatta la proroga Grenke di 6 mesi.
+  // Stesso calcolo della validita' del link (scadenzaLinkPratica): il link
+  // resta aperto fino a fine giornata del giorno scritto qui.
+  const giorniTermine = await giorniTerminePagamento();
+  const giornoTermine = ultimoGiornoPagamento(new Date(pratica.data_scadenza), giorniTermine);
 
   const templateVars = {
-    data_termine_bonifico: formatDate(dataTermine),
+    data_termine_bonifico: formatGiornoIt(giornoTermine),
     ragione_sociale: pratica.cliente.ragione_sociale,
     numero_contratto_nsm: pratica.contratto_nsm_id,
     numero_contratto_grenke: pratica.contratto_grenke_id,
@@ -817,7 +864,7 @@ export async function linkPagamentoPratica(
     };
   }
 
-  const scade = new Date(new Date(pratica.data_scadenza).getTime() - JWT_EXPIRES_OFFSET_DAYS * 86400000);
+  const scade = await scadenzaLinkPratica(new Date(pratica.data_scadenza), termineDellaPratica(pratica));
   return {
     ok: true,
     link: `${FRONTEND_URL}/pratica/${token}/riacquisto`,

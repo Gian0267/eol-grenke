@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { differenceInCalendarDays, format } from 'date-fns';
+import { differenceInCalendarDays, format, parseISO } from 'date-fns';
 import { it } from 'date-fns/locale';
 import { ArrowRight, Gift, ShoppingCart, Phone, RotateCcw, Clock, Building2, Sparkles } from 'lucide-react';
 
@@ -45,7 +45,14 @@ interface PraticaData {
     valore_gift_card: number;
     abilita_gift_card?: boolean;
   };
-  deadline_decisione: string;
+  // Giorno civile AAAA-MM-GG (ora di Roma) o null se il termine e' da verificare
+  deadline_decisione: string | null;
+  termine_scelta?: {
+    ultimo_giorno: string | null;
+    chiusura: string | null;
+    scaduto: boolean;
+    da_verificare: boolean;
+  };
 }
 
 interface ConfigPubblica {
@@ -123,8 +130,17 @@ export default function AreaPratica() {
     );
   }
 
-  const deadline = new Date(data.deadline_decisione);
-  const giorniMancanti = differenceInCalendarDays(deadline, new Date());
+  // Il termine e' un giorno civile: parseISO lo legge come data locale, cosi'
+  // il cliente vede lo stesso giorno scritto nell'email in qualunque fuso.
+  const ultimoGiorno = data.termine_scelta?.ultimo_giorno ?? data.deadline_decisione;
+  const deadline = ultimoGiorno ? parseISO(ultimoGiorno) : null;
+  const termineScaduto = data.termine_scelta?.scaduto ?? false;
+  // Scelta ancora da fare: dopo il termine le opzioni non si offrono piu'
+  // (il server le rifiuterebbe). Chi ha gia' scelto continua dal suo flusso.
+  const senzaScelta = ['COMUNICAZIONE_INVIATA', 'IN_ATTESA_DECISIONE', 'LISTA_RICEVUTA', 'SILENZIO_PERDITA_DEFINITIVA']
+    .includes(data.contratto.stato);
+  const scelteChiuse = termineScaduto && senzaScelta;
+  const giorniMancanti = deadline ? differenceInCalendarDays(deadline, new Date()) : 0;
   const deadlineColor =
     giorniMancanti > 30 ? 'text-green-600 bg-green-50' :
     giorniMancanti > 15 ? 'text-yellow-600 bg-yellow-50' :
@@ -282,25 +298,34 @@ export default function AreaPratica() {
           </div>
         </div>
 
-        {/* Countdown */}
-        <div className={`rounded-xl border p-4 flex items-center gap-3 ${deadlineColor}`}>
-          <Clock className="w-5 h-5 flex-shrink-0" />
-          <div>
-            <p className="font-semibold">
-              {giorniMancanti > 0
-                ? `Mancano ${giorniMancanti} giorni alla deadline`
-                : giorniMancanti === 0
-                  ? 'La deadline è oggi'
-                  : 'La deadline è scaduta'}
-            </p>
-            <p className="text-sm opacity-80">
-              Scelta da comunicare entro il {format(deadline, 'dd MMMM yyyy', { locale: it })}
-            </p>
+        {/* Countdown: solo con un termine confermato */}
+        {deadline && (
+          <div className={`rounded-xl border p-4 flex items-center gap-3 ${termineScaduto ? 'text-red-600 bg-red-50' : deadlineColor}`}>
+            <Clock className="w-5 h-5 flex-shrink-0" />
+            <div>
+              <p className="font-semibold">
+                {termineScaduto
+                  ? 'Il termine per la scelta è scaduto'
+                  : giorniMancanti > 0
+                    ? `Mancano ${giorniMancanti} giorni al termine per la scelta`
+                    : 'Oggi è l\'ultimo giorno per la scelta'}
+              </p>
+              <p className="text-sm opacity-80">
+                Scelta da comunicare entro il {format(deadline, 'dd MMMM yyyy', { locale: it })} (incluso)
+              </p>
+            </div>
           </div>
-        </div>
+        )}
+
+        {scelteChiuse && (
+          <div className="bg-white rounded-xl border p-5 text-sm text-gray-700">
+            Il termine per comunicare la scelta online è trascorso. Per informazioni sulla tua pratica
+            contatta Noleggio Su Misura allo 011 4557949.
+          </div>
+        )}
 
         {/* 4 opzioni */}
-        <div>
+        {!scelteChiuse && <div>
           <h2 className="font-semibold text-[#1a3a52] mb-4">Scegli cosa fare</h2>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {opzioni.map((opzione) => (
@@ -338,7 +363,7 @@ export default function AreaPratica() {
               </div>
             ))}
           </div>
-        </div>
+        </div>}
 
         {/* Footer info */}
         <p className="text-center text-xs text-gray-400 pt-4">

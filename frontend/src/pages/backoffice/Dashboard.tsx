@@ -102,6 +102,8 @@ export default function Dashboard() {
   const [sconto, setSconto] = useState<ScontoNuovoNoleggio | null>(null)
   const [linkOnboarding, setLinkOnboarding] = useState<string | null>(null)
   const [copiato, setCopiato] = useState(false)
+  // Pratiche comunicate con termine di scelta non confermato (Sprint 1A)
+  const [terminiDaVerificare, setTerminiDaVerificare] = useState(0)
 
   async function copiaLink() {
     if (!linkOnboarding) return
@@ -166,6 +168,11 @@ export default function Dashboard() {
           .then(d => setSconto(d ?? null))
           .catch(() => {})
 
+        fetch('/api/backoffice/dashboard/termini-da-verificare', opts)
+          .then(r => (r.ok ? r.json() : null))
+          .then(d => setTerminiDaVerificare(d?.totale ?? 0))
+          .catch(() => {})
+
         fetch('/api/backoffice/link-onboarding', opts)
           .then(r => (r.ok ? r.json() : null))
           .then(d => setLinkOnboarding(d?.link ?? null))
@@ -224,6 +231,25 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-8">
+      {/* Termini di scelta da verificare: finche' restano tali, lo scheduler
+          non mette quelle pratiche in silenzio e non manda solleciti. */}
+      {terminiDaVerificare > 0 && (
+        <section>
+          <Link
+            to="/backoffice/pratiche?termine_da_verificare=true"
+            className="block rounded-xl border border-amber-300 bg-amber-50 p-4 hover:bg-amber-100 transition-colors"
+          >
+            <div className="flex items-center gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+              <p className="text-sm text-amber-900">
+                <strong>{terminiDaVerificare} {terminiDaVerificare === 1 ? 'pratica' : 'pratiche'}</strong> con il termine
+                per la scelta da verificare: niente silenzio automatico né solleciti finché non è confermato.
+              </p>
+            </div>
+          </Link>
+        </section>
+      )}
+
       {/* Link di registrazione a un nuovo noleggio: si copia e si incolla al
           cliente. Il valore arriva dalle Impostazioni, non e' cablato qui:
           contiene l'identificativo dell'agente e un giorno potrebbe cambiare. */}

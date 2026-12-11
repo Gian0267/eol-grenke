@@ -10,11 +10,19 @@ import { formatBeniLista, formatBeniInclusi, beniEsclusi, formatBene, isRiacquis
 import { origineCorrisponde, normalizzaOrigine } from '../lib/origine.js';
 import { variabiliSconto } from '../lib/sconto-nuovo-noleggio.js';
 import * as configService from './config.service.js';
+import { giornoRoma, termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
+import {
+  FONTE_TERMINE,
+  TIPI_CON_TERMINE,
+  formatGiornoIt,
+  termineDellaPratica,
+  termineNuovoInvio,
+} from '../lib/termine-scelta.js';
+import { scadenzaLinkPratica } from './termine-scelta.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
-const JWT_EXPIRES_OFFSET_DAYS = Number(process.env.JWT_EXPIRES_OFFSET_DAYS || 21);
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 // L'opt-out e' una rotta del backend, che in produzione serve anche il
 // frontend sullo stesso origin; in sviluppo Vite fa da proxy su /api. Usare
@@ -81,11 +89,61 @@ export async function inviaComunicazioneIniziale(
     return result;
   }
 
-  const dataScadenza = new Date(contratto.data_scadenza!);
-  const deadlineMs = dataScadenza.getTime() - JWT_EXPIRES_OFFSET_DAYS * 24 * 60 * 60 * 1000;
-  const deadline = new Date(deadlineMs);
+  if (!contratto.data_scadenza) {
+    result.errori.push('La pratica non ha una data di scadenza: impossibile fissare il termine per la scelta');
+    return result;
+  }
+  const dataScadenza = new Date(contratto.data_scadenza);
 
-  const exp = Math.floor(deadlineMs / 1000);
+  // Termine per la scelta (Sprint 1A). Una pratica gia' comunicata ha gia'
+  // detto al cliente un giorno, e i reinvii devono ripetere quello: mai un
+  // ricalcolo. Al primo invio si fissa il T-30 incluso, ora di Roma, e si
+  // salva PRIMA di spedire, cosi' la data scritta nella mail e' quella della
+  // pratica anche se l'invio si interrompe a meta'.
+  const giaComunicata = (await prisma.comunicazione.count({
+    where: { contratto_eol_id: contratto.id, tipo: { in: TIPI_CON_TERMINE }, esito_invio: 'INVIATO' },
+  })) > 0;
+  let termine: TermineScelta;
+  if (giaComunicata) {
+    const salvato = termineDellaPratica(contratto);
+    if (!salvato) {
+      result.errori.push(
+        'Termine per la scelta da verificare: la pratica e\' gia\' stata comunicata ma il giorno indicato al cliente non e\' confermato. '
+        + 'Verificalo nella scheda pratica prima del reinvio.',
+      );
+      return result;
+    }
+    termine = salvato;
+  } else {
+    termine = termineNuovoInvio(dataScadenza);
+  }
+  if (termineRaggiunto(termine, new Date())) {
+    result.errori.push(
+      `Il termine per la scelta (${formatGiornoIt(termine.ultimoGiorno)}) e' gia' trascorso: la comunicazione chiederebbe una scelta non piu' possibile. Gestisci la pratica dal backoffice.`,
+    );
+    return result;
+  }
+  if (!giaComunicata) {
+    await prisma.contratto_EOL.update({
+      where: { id: contratto.id },
+      data: {
+        termine_scelta_giorno: termine.ultimoGiorno,
+        termine_scelta_fonte: FONTE_TERMINE.NUOVO_INVIO,
+        termine_scelta_nota: `T-30 dalla scadenza del ${formatGiornoIt(giornoRoma(dataScadenza))}, fissato al primo invio`,
+        termine_scelta_fissato_il: new Date(),
+      },
+    });
+    await registraEvento(contratto.id, 'SISTEMA', 'EMAIL_SERVICE', 'TERMINE_SCELTA_FISSATO', {
+      giorno: termine.ultimoGiorno,
+      fonte: FONTE_TERMINE.NUOVO_INVIO,
+      chiusura: termine.chiusuraEsclusiva.toISOString(),
+      precedente: contratto.termine_scelta_giorno,
+    });
+  }
+
+  // Il link dura almeno fino a fine giornata del termine, e comunque fino a
+  // fine giornata dell'ultimo giorno per pagare.
+  const exp = Math.floor((await scadenzaLinkPratica(dataScadenza, termine)).getTime() / 1000);
   const token = jwt.sign(
     {
       contratto_eol_id: contratto.id,
@@ -156,7 +214,7 @@ export async function inviaComunicazioneIniziale(
     valore_gift_card: formatEur(Number(contratto.valore_gift_card)),
     valore_sconto_bronze: formatEur(Number(contratto.valore_gift_card)),
     link_area_cliente: `${FRONTEND_URL}/pratica/${token}`,
-    deadline_decisione: formatDate(deadline),
+    deadline_decisione: formatGiornoIt(termine.ultimoGiorno),
     link_opt_out: `${BACKEND_URL}/api/clienti/opt-out?token=${optOutToken}`,
   };
 
@@ -332,7 +390,7 @@ export async function inviaPropostaNuovoNoleggio(
   let linkAssistenza = '';
   if (contratto.data_scadenza) {
     const exp = Math.floor(
-      (new Date(contratto.data_scadenza).getTime() - JWT_EXPIRES_OFFSET_DAYS * 86400000) / 1000,
+      (await scadenzaLinkPratica(new Date(contratto.data_scadenza), termineDellaPratica(contratto))).getTime() / 1000,
     );
     // Un token gia' scaduto darebbe un link morto: in quel caso si tace,
     // invece di mandare il cliente contro un errore.

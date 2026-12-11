@@ -51,6 +51,22 @@ model Contratto_EOL {
   // momento il cliente puo' pagare: altrimenti riceverebbe una mail che gli
   // chiede di pagare e una pagina che gli risponde "e' troppo presto".
   pagamento_anticipato_il DateTime?
+  // Termine per la scelta del cliente (Sprint 1A). E' il giorno civile, in
+  // ora di Roma, che la pratica ha comunicato come ultimo utile: la scelta e'
+  // accettata fino alla mezzanotte successiva esclusa. Si fissa al primo
+  // invio (T-30) e i reinvii lo riusano; per le comunicazioni partite prima
+  // del 10/12/2026 si ricostruisce da cio' che e' stato davvero inviato.
+  // Formato AAAA-MM-GG, testo e non data: un giorno civile non ha fuso orario.
+  // Distinto dalla scadenza del contratto, dalla validita' del link e dalla
+  // finestra di pagamento.
+  termine_scelta_giorno     String?
+  // Da dove viene il giorno: NUOVO_INVIO_T30 | COMUNICAZIONE_STORICA |
+  // VERIFICATO_BACKOFFICE | DA_VERIFICARE. Con DA_VERIFICARE (o senza termine
+  // su una pratica gia' comunicata) lo scheduler non marca il silenzio.
+  termine_scelta_fonte      String?
+  // Perche' il termine e' quello, o perche' va verificato (evidenze trovate).
+  termine_scelta_nota       String?
+  termine_scelta_fissato_il DateTime?
   // Quando il cliente ha DICHIARATO, scegliendo l'opzione nell'area riservata,
   // che attivera' un nuovo noleggio. E' un'intenzione, non la condizione dello
   // sconto. Il link alla piattaforma si ottiene SOLO da qui: cosi' ogni clic

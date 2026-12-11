@@ -23,7 +23,11 @@ export type AzioneAudit =
   | 'CODICE_SCONTO_UTILIZZATO'
   | 'CODICE_SCONTO_ANNULLATO'
   | 'CODICE_SCONTO_SCADUTO'
-  | 'CODICE_SCONTO_GENERAZIONE_FALLITA';
+  | 'CODICE_SCONTO_GENERAZIONE_FALLITA'
+  // Sprint 1A: termine per la scelta del cliente
+  | 'TERMINE_SCELTA_FISSATO'
+  | 'TERMINE_SCELTA_RICOSTRUITO'
+  | 'TERMINE_SCELTA_VERIFICATO';
 
 function calcolaHash(
   timestamp: string,

@@ -10,6 +10,9 @@ import { origineCorrisponde, normalizzaOrigine } from '../lib/origine.js';
 import * as configService from '../services/config.service.js';
 import { calcolaValoreGiftCard } from '../services/pricing.service.js';
 import { prisma } from '../lib/db.js';
+import { FONTE_TERMINE, TIPI_CON_TERMINE, formatGiornoIt } from '../lib/termine-scelta.js';
+import { termineDaGiornoComunicato } from '../lib/scadenze-eol.js';
+import { terminePerBackoffice, whereTermineDaVerificare } from '../services/termine-scelta.service.js';
 
 const router = Router();
 
@@ -110,11 +113,13 @@ router.get('/pratiche-avanzate/ids', async (req: AuthenticatedRequest, res: Resp
     const {
       stato, agente_id, data_scadenza_from, data_scadenza_to,
       origine, agenzia, cliente, contratto_grenke, decisione, rischio_silenzio, da_incassare,
+      termine_da_verificare,
     } = req.query as Record<string, string>;
 
     const where: any = { stato: { not: 'FLEX_ATTIVO' }, ambiente: ambienteVista(req) };
     if (stato) where.stato = stato;
     if (da_incassare === 'true') where.stato = { in: STATI_DA_INCASSARE };
+    if (termine_da_verificare === 'true') where.AND = [whereTermineDaVerificare()];
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su
@@ -155,6 +160,7 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
       sortBy = 'updated_at', sortOrder = 'desc',
       stato, agente_id, data_scadenza_from, data_scadenza_to,
       origine, agenzia, cliente, contratto_grenke, decisione, rischio_silenzio, da_incassare,
+      termine_da_verificare,
     } = req.query as Record<string, string>;
 
     const skip = (Number(page) - 1) * Number(pageSize);
@@ -164,6 +170,9 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
 
     if (stato) where.stato = stato;
     if (da_incassare === 'true') where.stato = { in: STATI_DA_INCASSARE };
+    // Termine della scelta da verificare (Sprint 1A): pratiche che lo
+    // scheduler non mette in silenzio finche' il giorno non e' confermato.
+    if (termine_da_verificare === 'true') where.AND = [whereTermineDaVerificare()];
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su
@@ -241,11 +250,12 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
 // GET /api/backoffice/pratiche-avanzate/export-csv
 router.get('/pratiche-avanzate/export-csv', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { stato, agente_id, data_scadenza_from, data_scadenza_to, origine, agenzia, cliente, contratto_grenke, da_incassare } = req.query as Record<string, string>;
+    const { stato, agente_id, data_scadenza_from, data_scadenza_to, origine, agenzia, cliente, contratto_grenke, da_incassare, termine_da_verificare } = req.query as Record<string, string>;
 
     const where: any = { stato: { not: 'FLEX_ATTIVO' }, ambiente: ambienteVista(req) };
     if (stato) where.stato = stato;
     if (da_incassare === 'true') where.stato = { in: STATI_DA_INCASSARE };
+    if (termine_da_verificare === 'true') where.AND = [whereTermineDaVerificare()];
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su
@@ -443,6 +453,11 @@ router.get('/pratiche-dettaglio/:id', async (req: AuthenticatedRequest, res: Res
       valore_gift_card: Number(pratica.valore_gift_card),
       valore_originario: pratica.valore_originario ? Number(pratica.valore_originario) : null,
       giorni_a_scadenza,
+      termine_scelta: terminePerBackoffice(
+        pratica,
+        pratica.comunicazioni.some(c => TIPI_CON_TERMINE.includes(c.tipo) && c.esito_invio === 'INVIATO'),
+        now,
+      ),
       timeline,
       codice_sconto: codiceSconto,
     });
@@ -563,6 +578,74 @@ router.post('/pratiche-dettaglio/:id/modifica-deadline', async (req: Authenticat
     res.json({ success: true, messaggio: 'Deadline modificata' });
   } catch (err) {
     console.error('[modifica-deadline] Errore:', err);
+    res.status(500).json({ error: 'Errore interno' });
+  }
+});
+
+// POST /api/backoffice/pratiche-dettaglio/:id/termine-scelta — conferma il
+// giorno di scelta che la pratica ha comunicato al cliente (Sprint 1A).
+//
+// Serve per le pratiche storiche che la ricostruzione automatica lascia DA
+// VERIFICARE: chi verifica legge la mail o la PEC davvero inviata e conferma
+// quel giorno. Non e' un modo per spostare il termine di una pratica nuova:
+// vale solo per pratiche gia' comunicate e il giorno deve essere quello
+// comunicato. Da quel momento lo scheduler la tratta come le altre.
+router.post('/pratiche-dettaglio/:id/termine-scelta', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const ruolo = (req.user as any)?.ruolo;
+    if (!['BACKOFFICE_INTERNO', 'ADMIN'].includes(ruolo)) {
+      res.status(403).json({ error: 'Operazione riservata a Backoffice interno e Admin' });
+      return;
+    }
+    const { giorno, motivazione } = (req.body ?? {}) as { giorno?: unknown; motivazione?: unknown };
+    if (typeof giorno !== 'string' || typeof motivazione !== 'string' || motivazione.trim().length < 5) {
+      res.status(400).json({ error: 'Servono il giorno (AAAA-MM-GG) e una motivazione: dove e\' scritto quel giorno' });
+      return;
+    }
+    try {
+      termineDaGiornoComunicato(giorno);
+    } catch {
+      res.status(400).json({ error: 'Giorno non valido: formato AAAA-MM-GG' });
+      return;
+    }
+
+    const id = req.params.id as string;
+    const p = await prisma.contratto_EOL.findUnique({
+      where: { id },
+      select: {
+        id: true, termine_scelta_giorno: true, termine_scelta_fonte: true,
+        _count: { select: { comunicazioni: { where: { tipo: { in: TIPI_CON_TERMINE }, esito_invio: 'INVIATO' } } } },
+      },
+    });
+    if (!p) { res.status(404).json({ error: 'Pratica non trovata' }); return; }
+    if (p._count.comunicazioni === 0) {
+      res.status(409).json({ error: 'La pratica non e\' ancora stata comunicata: il termine si fissa al primo invio (T-30)' });
+      return;
+    }
+    if (p.termine_scelta_fonte === FONTE_TERMINE.NUOVO_INVIO) {
+      res.status(409).json({ error: 'Il termine e\' stato fissato dal sistema al primo invio (T-30) ed e\' quello comunicato: non si modifica' });
+      return;
+    }
+
+    await prisma.contratto_EOL.update({
+      where: { id },
+      data: {
+        termine_scelta_giorno: giorno,
+        termine_scelta_fonte: FONTE_TERMINE.BACKOFFICE,
+        termine_scelta_nota: motivazione.trim(),
+        termine_scelta_fissato_il: new Date(),
+      },
+    });
+    await registraEvento(id, 'BACKOFFICE', (req.user as any)?.id || 'system', 'TERMINE_SCELTA_VERIFICATO', {
+      giorno,
+      motivazione: motivazione.trim(),
+      precedente_giorno: p.termine_scelta_giorno,
+      precedente_fonte: p.termine_scelta_fonte,
+    });
+
+    res.json({ success: true, messaggio: `Termine confermato: ${formatGiornoIt(giorno)}` });
+  } catch (err) {
+    console.error('[termine-scelta] Errore:', err);
     res.status(500).json({ error: 'Errore interno' });
   }
 });

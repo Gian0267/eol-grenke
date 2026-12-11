@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
+import { isolaDaServiziEsterni, verificaIsolamento } from './isolamento-test.js';
 
 const database = process.env.EOL_PAGAMENTI_TEST_DB_URL;
 
@@ -11,16 +12,16 @@ test('disponibilità della carta per pratica: ciò che /stato dichiara è ciò c
   assert.equal(url.hostname, '127.0.0.1');
   assert.equal(url.pathname, '/eol_pagamenti_test');
   assert.equal(url.search, '');
-  process.env.DATABASE_URL = url.href;
-  process.env.STRIPE_SECRET_KEY = 'sk_test_fixture_eol';
-  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_fixture_eol';
-  process.env.JWT_SECRET = 'jwt_fixture_eol';
-  delete process.env.SUPABASE_URL;
-  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  isolaDaServiziEsterni(url.href, {
+    STRIPE_SECRET_KEY: 'sk_test_fixture_eol',
+    STRIPE_WEBHOOK_SECRET: 'whsec_fixture_eol',
+    JWT_SECRET: 'jwt_fixture_eol',
+  });
 
   const { default: express } = await import('express');
   const { default: jwt } = await import('jsonwebtoken');
   const { prisma } = await import('../src/lib/db.js');
+  verificaIsolamento(url.href, ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']);
   const { default: clienteRoutes } = await import('../src/routes/cliente.routes.js');
   const { stripeProvider } = await import('../src/services/payment.service.js');
   const config = await import('../src/services/config.service.js');

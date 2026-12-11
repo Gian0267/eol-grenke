@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { parseGrenkeFile, ParsedRow } from './reconciliation.service.js';
 import { previewNsmImport, parseNsmExport, NsmContractPreview } from './nsm-import.service.js';
 import { calcolaPricing, calcolaValoreGiftCard } from './pricing.service.js';
+import { scadenzaLinkPratica } from './termine-scelta.service.js';
 
 /**
  * Import combinato: file Grenke + export piattaforma NSM in un'unica
@@ -22,7 +23,6 @@ import { calcolaPricing, calcolaValoreGiftCard } from './pricing.service.js';
  */
 
 const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
-const JWT_EXPIRES_OFFSET_DAYS = Number(process.env.JWT_EXPIRES_OFFSET_DAYS || 21);
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -275,8 +275,9 @@ export async function confirmCombinedImport(
       },
     });
 
-    // Token di accesso area cliente
-    const exp = Math.floor((grenkeRow.data_scadenza.getTime() - JWT_EXPIRES_OFFSET_DAYS * 86400000) / 1000);
+    // Token di accesso area cliente. Provvisorio: il termine della scelta non
+    // esiste ancora, si fissa al primo invio, che conia il link definitivo.
+    const exp = Math.floor((await scadenzaLinkPratica(grenkeRow.data_scadenza, null)).getTime() / 1000);
     const token = jwt.sign({ contratto_eol_id: contratto.id, cliente_id: cliente.id, exp }, JWT_SECRET);
     await prisma.contratto_EOL.update({
       where: { id: contratto.id },
