@@ -14,8 +14,8 @@ import * as configService from './config.service.js';
 import { importiRiacquisto, prezzoRiacquisto, dataLimiteSconto } from './pricing.service.js';
 import { pagamentoOnlineAttivo as pagamentoOnlineAttivoPer } from './payment.service.js';
 import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
-import { formatGiornoIt, termineDellaPratica, ultimoGiornoPagamento } from '../lib/termine-scelta.js';
-import { giorniTerminePagamento, marcaSilenzioSeAncoraSenzaScelta, scadenzaLinkPratica, STATO_SILENZIO } from './termine-scelta.service.js';
+import { formatGiornoIt, termineDellaPratica } from '../lib/termine-scelta.js';
+import { marcaSilenzioSeAncoraSenzaScelta, scadenzaLinkPratica, STATO_SILENZIO, terminePagamentoPratica } from './termine-scelta.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -91,6 +91,10 @@ export interface SchedulerReport {
   /** Pratiche comunicate senza termine confermato: niente silenzio automatico. */
   silenzio_sospesi_termine_da_verificare: number;
   inviti_pagamento_inviati: number;
+  /** Inviti e promemoria non spediti: termine per pagare trascorso, bonifico dichiarato o pagamento completato. */
+  inviti_pagamento_saltati: number;
+  /** Inviti non spediti perche' manca un link valido alla pratica: segnalati al backoffice. */
+  inviti_pagamento_senza_link: number;
   codici_sconto_scaduti: number;
   errori: string[];
 }
@@ -110,6 +114,8 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
     silenzio_evitati_scelta_arrivata: 0,
     silenzio_sospesi_termine_da_verificare: 0,
     inviti_pagamento_inviati: 0,
+    inviti_pagamento_saltati: 0,
+    inviti_pagamento_senza_link: 0,
     codici_sconto_scaduti: 0,
     errori: [],
   };
@@ -279,61 +285,49 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
     for (const pratica of praticheRiacquisto) {
       if (!pratica.data_scadenza) continue;
       const giorniMancanti = diffDays(pratica.data_scadenza, oggi);
+      if (giorniMancanti > giorniPagamento) continue;
 
-      // Primo invito al pagamento (T-26)
-      if (giorniMancanti <= giorniPagamento) {
-        const giàInviato = await prisma.comunicazione.findFirst({
-          where: {
-            contratto_eol_id: pratica.id,
-            tipo: 'INVITO_PAGAMENTO',
-          },
-        });
-        if (!giàInviato) {
-          try {
-            await inviaInvitoPagamento(pratica);
-            report.inviti_pagamento_inviati++;
-          } catch (err) {
-            const msg = `Errore invito pagamento per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
-            report.errori.push(msg);
-            console.error(`[Scheduler] ${msg}`);
-          }
-          continue; // il promemoria parte in un giro successivo, mai lo stesso giorno del primo invito
-        }
-      }
-
-      // Promemoria (T-23): stesso testo del primo invito + avviso "ignora se hai già pagato".
-      // Non parte se il cliente ha già dichiarato il bonifico (o il pagamento è completato),
-      // né se il primo invito è stato inviato oggi stesso.
-      if (giorniMancanti <= giorniPromemoria) {
+      // Quale invio toccherebbe oggi: il primo invito (dal T-26) oppure il
+      // promemoria (dal T-23), mai lo stesso giorno del primo invito.
+      const giàInviato = await prisma.comunicazione.findFirst({
+        where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO' },
+      });
+      let promemoria = false;
+      if (giàInviato) {
+        if (giorniMancanti > giorniPromemoria) continue;
         const promemoriaInviato = await prisma.comunicazione.findFirst({
           where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO_PROMEMORIA' },
         });
         if (promemoriaInviato) continue;
-
         const invitoOggi = await prisma.comunicazione.findFirst({
           where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO', data_invio: { gte: inizioGiornata } },
         });
         if (invitoOggi) continue;
+        promemoria = true;
+      }
+      const che = promemoria ? 'promemoria' : 'invito';
 
-        const bonificoAttivo = await prisma.pagamento.findFirst({
-          where: {
-            contratto_eol_id: pratica.id,
-            stato: { in: ['DICHIARATO', 'COMPLETATO'] },
-          },
-        });
-        if (bonificoAttivo) {
-          console.log(`[Scheduler] Skip promemoria pagamento per ${pratica.contratto_nsm_id}: pagamento già dichiarato/completato`);
-          continue;
-        }
+      // Stesso controllo per invito e promemoria (Sprint 1B).
+      const motivo = await motivoPerNonInvitare(pratica, oggi);
+      if (motivo) {
+        report.inviti_pagamento_saltati++;
+        console.log(`[Scheduler] Skip ${che} pagamento per ${pratica.contratto_nsm_id}: ${motivo}`);
+        continue;
+      }
 
-        try {
-          await inviaInvitoPagamento(pratica, { promemoria: true });
+      try {
+        const esito = await inviaInvitoPagamento(pratica, { promemoria });
+        if (esito.inviato) {
           report.inviti_pagamento_inviati++;
-        } catch (err) {
-          const msg = `Errore promemoria pagamento per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
-          report.errori.push(msg);
-          console.error(`[Scheduler] ${msg}`);
+        } else {
+          report.inviti_pagamento_senza_link++;
+          console.warn(`[Scheduler] ${che} pagamento NON inviato per ${pratica.contratto_nsm_id}: ${esito.motivo}`);
+          await segnalaInvitoBloccato(pratica, esito.motivo, promemoria);
         }
+      } catch (err) {
+        const msg = `Errore ${che} pagamento per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
+        report.errori.push(msg);
+        console.error(`[Scheduler] ${msg}`);
       }
     }
   } catch (err) {
@@ -350,7 +344,7 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
     console.error(`[Scheduler] ${msg}`);
   }
 
-  console.log(`[Scheduler] Completato: ${report.solleciti_inviati} solleciti, ${report.escalation_creati} escalation, ${report.silenzio_marcati} silenzio, ${report.inviti_pagamento_inviati} inviti pagamento, ${report.codici_sconto_scaduti} codici sconto scaduti, ${report.errori.length} errori`);
+  console.log(`[Scheduler] Completato: ${report.solleciti_inviati} solleciti, ${report.escalation_creati} escalation, ${report.silenzio_marcati} silenzio, ${report.inviti_pagamento_inviati} inviti pagamento (${report.inviti_pagamento_saltati} saltati, ${report.inviti_pagamento_senza_link} senza link), ${report.codici_sconto_scaduti} codici sconto scaduti, ${report.errori.length} errori`);
   return report;
 }
 
@@ -656,8 +650,84 @@ async function marcaSilenzio(pratica: any, termine: TermineScelta): Promise<bool
   return true;
 }
 
-async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean }): Promise<void> {
+/**
+ * Perche' l'invito (o il promemoria) al pagamento non va spedito oggi, o null
+ * se va spedito. Stesso controllo per il primo invito e per il promemoria:
+ *  - l'ultimo giorno utile per pagare e' trascorso (ora di Roma): il termine e'
+ *    quello dello Sprint 1A, lo stesso scritto nella mail e a cui arriva il link;
+ *  - il cliente ha gia' dichiarato un bonifico, in attesa di verifica;
+ *  - il pagamento risulta completato.
+ */
+async function motivoPerNonInvitare(pratica: any, ora: Date): Promise<string | null> {
+  const termine = await terminePagamentoPratica(new Date(pratica.data_scadenza));
+  if (termineRaggiunto(termine, ora)) {
+    return `termine per pagare trascorso (ultimo giorno ${formatGiornoIt(termine.ultimoGiorno)})`;
+  }
+  const pagamento = await prisma.pagamento.findFirst({
+    where: {
+      contratto_eol_id: pratica.id,
+      OR: [{ stato: 'COMPLETATO' }, { stato: 'DICHIARATO', metodo: 'BONIFICO' }],
+    },
+    orderBy: { stato: 'asc' }, // COMPLETATO prima di DICHIARATO
+  });
+  if (pagamento?.stato === 'COMPLETATO') return 'pagamento completato';
+  if (pagamento) return 'bonifico dichiarato, in attesa di verifica';
+  return null;
+}
+
+/**
+ * Invito non spedito per mancanza di un link valido: lo si dice al backoffice
+ * (audit sulla pratica + mail interna), una volta sola per pratica, invece di
+ * mandare al cliente un pulsante che porta alla homepage.
+ */
+async function segnalaInvitoBloccato(pratica: any, motivo: string, promemoria: boolean): Promise<void> {
+  const giaSegnalato = await prisma.audit_Event.findFirst({
+    where: { contratto_eol_id: pratica.id, azione: 'INVITO_PAGAMENTO_BLOCCATO' },
+    select: { id: true },
+  });
+  if (giaSegnalato) return;
+
+  await registraEvento(pratica.id, 'SISTEMA', 'SCHEDULER', 'INVITO_PAGAMENTO_BLOCCATO', {
+    tipo: promemoria ? 'INVITO_PAGAMENTO_PROMEMORIA' : 'INVITO_PAGAMENTO',
+    motivo,
+  });
+
+  const backofficeUsers = await prisma.utente_NSM.findMany({
+    where: { ruolo: { in: ['BACKOFFICE_INTERNO', 'ADMIN'] }, attivo: true },
+  });
+  const html = `
+    <h2>Invito al pagamento NON inviato</h2>
+    <p><strong>Pratica:</strong> ${pratica.contratto_nsm_id} (${pratica.contratto_grenke_id})</p>
+    <p><strong>Motivo:</strong> ${motivo}</p>
+    <p>Il cliente ha scelto il riacquisto ma il sistema non ha un link valido alla sua pratica:
+    l'invito non e' partito, per non mandarlo a una pagina generica. Verifica la pratica dal backoffice.</p>
+  `;
+  for (const user of backofficeUsers) {
+    await emailProviderPerAmbiente(pratica.ambiente).send(
+      user.email,
+      `[PAGAMENTO] Invito non inviato — pratica ${pratica.contratto_nsm_id}`,
+      html,
+      { cc: null },
+    );
+  }
+}
+
+type EsitoInvito = { inviato: true } | { inviato: false; motivo: string };
+
+async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean }): Promise<EsitoInvito> {
   const promemoria = opts?.promemoria === true;
+
+  // Prima di tutto il link: senza un link valido alla pratica non si spedisce
+  // (prima si ripiegava sulla homepage, cioe' su un pulsante che non porta a pagare).
+  const tokenPagamento = await tokenClienteValido(pratica);
+  if (!tokenPagamento) {
+    return {
+      inviato: false,
+      motivo: 'nessun link valido alla pratica (la finestra del link e\' chiusa o la pratica non ha una data di scadenza)',
+    };
+  }
+  const linkPagamento = `${FRONTEND_URL}/pratica/${tokenPagamento}/riacquisto`;
+
   const invitoPagamentoTemplate = await loadTemplateFromDb('email.invito_pagamento');
 
   const beniFormatted = formatBeniLista(pratica.beni_json);
@@ -673,21 +743,14 @@ async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean 
   const iva = importi.importo_iva;
   const totale = importi.importo_totale;
 
-  const tokenPagamento = await tokenClienteValido(pratica);
-  const linkPagamento = tokenPagamento
-    ? `${FRONTEND_URL}/pratica/${tokenPagamento}/riacquisto`
-    : FRONTEND_URL;
-
   // Carta non disponibile per QUESTA pratica (flag spento, o chiave Stripe di
   // modalita' diversa dall'ambiente della pratica) → la mail include le
   // coordinate per il bonifico. Stessa regola della guardia del checkout.
   const pagamentoOnlineAttivo = await pagamentoOnlineAttivoPer('STRIPE', pratica.ambiente);
 
   // Termine per l'accredito (T-21): oltre questa data scatta la proroga Grenke di 6 mesi.
-  // Stesso calcolo della validita' del link (scadenzaLinkPratica): il link
-  // resta aperto fino a fine giornata del giorno scritto qui.
-  const giorniTermine = await giorniTerminePagamento();
-  const giornoTermine = ultimoGiornoPagamento(new Date(pratica.data_scadenza), giorniTermine);
+  // Stesso calcolo del controllo prima dell'invio e della validita' del link.
+  const giornoTermine = (await terminePagamentoPratica(new Date(pratica.data_scadenza))).ultimoGiorno;
 
   const templateVars = {
     data_termine_bonifico: formatGiornoIt(giornoTermine),
@@ -741,6 +804,7 @@ async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean 
   } else {
     console.warn(`[Scheduler] Invito pagamento ERRORE SMTP per ${pratica.contratto_nsm_id}: ${sendResult.error}`);
   }
+  return { inviato: true };
 }
 
 export function startSchedulerCron(): void {
@@ -830,7 +894,8 @@ export async function inviaRichiestaPagamento(
     });
   }
 
-  await inviaInvitoPagamento(pratica, { promemoria: opts?.promemoria });
+  const esito = await inviaInvitoPagamento(pratica, { promemoria: opts?.promemoria });
+  if (!esito.inviato) return { ok: false, errore: `Invito non inviato: ${esito.motivo}` };
 
   await registraEvento(pratica.id, 'BACKOFFICE', opts?.operatoreId ?? 'system', 'MODIFICA_BACKOFFICE', {
     sotto_azione: opts?.promemoria ? 'PROMEMORIA_PAGAMENTO_MANUALE' : 'INVITO_PAGAMENTO_MANUALE',

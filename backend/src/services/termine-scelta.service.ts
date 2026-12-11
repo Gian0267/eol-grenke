@@ -13,8 +13,10 @@
 import type { NextFunction, Response } from 'express';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../lib/db.js';
-import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
-import { FONTE_TERMINE, TIPI_CON_TERMINE, formatGiornoIt, scadenzaLinkCliente, termineDellaPratica } from '../lib/termine-scelta.js';
+import { termineDaGiornoComunicato, termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
+import {
+  FONTE_TERMINE, TIPI_CON_TERMINE, formatGiornoIt, scadenzaLinkCliente, termineDellaPratica, ultimoGiornoPagamento,
+} from '../lib/termine-scelta.js';
 import type { ClienteAuthenticatedRequest } from '../middleware/cliente.middleware.js';
 
 /**
@@ -30,6 +32,16 @@ export async function giorniTerminePagamento(): Promise<number> {
 /** La scadenza di un link cliente emesso adesso, con il termine di pagamento in vigore. */
 export async function scadenzaLinkPratica(dataScadenza: Date, termine: TermineScelta | null): Promise<Date> {
   return scadenzaLinkCliente(dataScadenza, termine, await giorniTerminePagamento());
+}
+
+/**
+ * Il termine per pagare (Sprint 1B): ultimo giorno = scadenza meno
+ * timeline.termine_accredito_bonifico, valido fino a fine giornata ora di Roma.
+ * E' lo stesso giorno scritto nella mail di invito ("Termine per il
+ * pagamento") e lo stesso a cui arriva il link (scadenzaLinkPratica).
+ */
+export async function terminePagamentoPratica(dataScadenza: Date): Promise<TermineScelta> {
+  return termineDaGiornoComunicato(ultimoGiornoPagamento(dataScadenza, await giorniTerminePagamento()));
 }
 
 export const STATO_SILENZIO = 'SILENZIO_PERDITA_DEFINITIVA';

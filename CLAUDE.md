@@ -32,6 +32,10 @@ npm run typecheck          # runs tsc --noEmit across workspaces
 # loaded from schema.prisma (never the shared Supabase DB):
 #   EOL_PAGAMENTI_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_pagamenti_test
 #   EOL_ADMIN_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_admin_test
+#   EOL_TERMINI_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_termini_test
+#   EOL_INVITI_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_inviti_test
+# The termini and inviti suites run the whole scheduler, which processes every
+# pratica in the database: give each one its own database.
 npm test
 
 # Mailpit (local SMTP for dev — requires Docker)
