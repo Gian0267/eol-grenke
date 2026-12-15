@@ -13,15 +13,17 @@
  * e i blocchi condizionali nei template spariscono.
  */
 import * as configService from '../services/config.service.js';
-import { prezzoRiacquisto } from '../services/pricing.service.js';
+import { giorniAlLimiteSconto, prezzoRiacquisto } from '../services/pricing.service.js';
 import { linkNuovoNoleggioPerPratica } from '../services/onboarding-link.service.js';
 
 function formatEur(n: number): string {
   return n.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// La data limite e' un giorno civile (mezzanotte UTC del giorno): formattarla
+// nel fuso del server la sposterebbe al giorno prima a ovest di Greenwich.
 function formatDate(d: Date): string {
-  return d.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return d.toISOString().slice(0, 10).split('-').reverse().join('/');
 }
 
 export interface VariabiliSconto {
@@ -44,7 +46,8 @@ export async function variabiliSconto(contratto: ContrattoPerSconto): Promise<Va
   const link = (await linkNuovoNoleggioPerPratica(contratto)).link;
 
   const limite = prezzo.data_limite;
-  const giorniAlLimite = limite ? Math.ceil((limite.getTime() - Date.now()) / 86400000) : -1;
+  // Giorni di calendario di Roma: 0 l'ultimo giorno, che vale ancora
+  const giorniAlLimite = limite ? giorniAlLimiteSconto(limite) : -1;
 
   // Mai sotto quello che paghiamo a Grenke: sarebbe una perdita, non uno sconto.
   const netto = Math.max(

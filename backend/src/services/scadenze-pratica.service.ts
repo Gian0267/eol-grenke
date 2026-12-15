@@ -35,7 +35,7 @@ import {
 } from '../lib/termine-scelta.js';
 import * as configService from './config.service.js';
 import { registraEventoInTransazione, type AzioneAudit } from './audit.service.js';
-import { dataLimiteScontoPratica } from './pricing.service.js';
+import { chiusuraLimiteSconto, dataLimiteScontoPratica } from './pricing.service.js';
 import { STATO_SILENZIO, terminePagamentoPratica, ultimoGiornoPagamentoCalcolato } from './termine-scelta.service.js';
 import {
   leggiRegoleGiro, pianificaPagamenti, pianificaPraticheSenzaScelta, scadenzaLinkSecondi, tokenSalvatoRiusabile,
@@ -222,7 +222,10 @@ export interface ScadenzeEffettive {
     chiusura: string | null;
     trascorso: boolean;
   };
-  limite_sconto: { calcolato: string | null; deroga: string | null; effettivo: string | null };
+  limite_sconto: {
+    calcolato: string | null; deroga: string | null; effettivo: string | null;
+    chiusura: string | null; trascorso: boolean;
+  };
   apertura_pagamento: { dal_giorno: string | null; anticipata_il: string | null };
   link: {
     attuale_fino_a: string | null;
@@ -271,6 +274,9 @@ export async function scadenzeEffettive(p: PraticaScadenze, ora: Date): Promise<
       calcolato: giornoUtc(limiteCalcolato),
       deroga: p.deroga_limite_sconto_giorno,
       effettivo: giornoUtc(limite),
+      // Valida per tutto il giorno, fino alla mezzanotte di Roma che lo segue
+      chiusura: limite ? chiusuraLimiteSconto(limite).toISOString() : null,
+      trascorso: limite ? ora.getTime() >= chiusuraLimiteSconto(limite).getTime() : false,
     },
     apertura_pagamento: {
       dal_giorno: p.data_scadenza
@@ -434,7 +440,7 @@ function effettiEAvvisi(p: PraticaScadenze, r: RichiestaModifica, prima: Scadenz
     effetti.push(`Email: inviti e promemoria di pagamento riporteranno il termine ${g(dopo.termine_pagamento.effettivo)}; lo scheduler salta gli inviti dopo questo giorno.`);
   }
   if (prima.limite_sconto.effettivo !== dopo.limite_sconto.effettivo) {
-    effetti.push(`Sconto nuovo noleggio: data limite ${g(dopo.limite_sconto.effettivo)} in area cliente, email e scheda pratica.`);
+    effetti.push(`Sconto nuovo noleggio: data limite ${g(dopo.limite_sconto.effettivo)} (entro fine giornata, ora di Roma) in area cliente, email e scheda pratica.`);
   }
 
   if (r.azione === 'RIEMISSIONE_LINK') {

@@ -183,7 +183,9 @@ router.get('/pratica', verifyClienteToken, async (req: ClienteAuthenticatedReque
         const attivo = await configService.getBooleano('flags.abilita_sconto_nuovo_noleggio', true);
         const link = (await linkNuovoNoleggioPerPratica(contratto)).link;
         const limite = pr.data_limite;
-        const inTempo = !!limite && limite.getTime() >= Date.now();
+        // Ultimo giorno compreso, fino a mezzanotte di Roma
+        const { scontoAncoraInTempo } = await import('../services/pricing.service.js');
+        const inTempo = scontoAncoraInTempo(limite);
         const perc = await configService.getNumero('sconto_nuovo_noleggio.percentuale', 15);
         const scontato = Math.max(
           Math.round(pr.listino * (1 - perc / 100) * 100) / 100,
@@ -757,7 +759,7 @@ router.post('/decisione/nuovo-noleggio', verifyClienteToken, async (req: Cliente
     const contratto = await prisma.contratto_EOL.findUnique({ where: { id: req.contrattoEolId } });
     if (!contratto) { res.status(404).json({ errore: 'Contratto non trovato' }); return; }
 
-    const { prezzoRiacquisto } = await import('../services/pricing.service.js');
+    const { prezzoRiacquisto, scontoAncoraInTempo } = await import('../services/pricing.service.js');
     const { linkNuovoNoleggioPerPratica } = await import('../services/onboarding-link.service.js');
 
     const configService = await import('../services/config.service.js');
@@ -768,7 +770,7 @@ router.post('/decisione/nuovo-noleggio', verifyClienteToken, async (req: Cliente
 
     const pr = await prezzoRiacquisto(contratto);
     if (pr.prezzo_concordato) { res.status(400).json({ errore: 'Opzione non disponibile per questa pratica' }); return; }
-    if (!pr.data_limite || pr.data_limite.getTime() < Date.now()) {
+    if (!pr.data_limite || !scontoAncoraInTempo(pr.data_limite)) {
       res.status(400).json({ errore: 'Il termine per attivare un nuovo noleggio e\' scaduto' });
       return;
     }

@@ -423,7 +423,8 @@ router.get('/pratiche-dettaglio/:id', async (req: AuthenticatedRequest, res: Res
           Math.round(p2.listino * (1 - perc / 100) * 100) / 100,
           costo,
         );
-        const inTempo = p2.data_limite ? p2.data_limite.getTime() >= Date.now() : false;
+        const { scontoAncoraInTempo } = await import('../services/pricing.service.js');
+        const inTempo = scontoAncoraInTempo(p2.data_limite);
         const applicabile =
           flag && !p2.prezzo_concordato && (inTempo || pratica.nuovo_noleggio_spedito_il != null);
 
@@ -701,9 +702,14 @@ router.get('/pratiche-dettaglio/:id/link-pagamento', async (req: AuthenticatedRe
       return;
     }
     const { linkPagamentoPratica } = await import('../services/scheduler.service.js');
+    // Solo lettura: non firma e non salva nulla (la riemissione e' un'azione
+    // distinta della sezione "Scadenze e deroghe").
     const esito = await linkPagamentoPratica(req.params.id as string);
-    if (!esito.ok) { res.status(400).json({ error: esito.errore }); return; }
-    res.json({ link: esito.link, scade: esito.scade });
+    if (!esito.ok) {
+      res.status(esito.da_riemettere ? 409 : 400).json({ error: esito.errore, da_riemettere: !!esito.da_riemettere });
+      return;
+    }
+    res.json({ link: esito.link, scade: esito.scade, finestra_fino_a: esito.finestra_fino_a, piu_corto: esito.piu_corto });
   } catch (err) {
     console.error('[link-pagamento] Errore:', err);
     res.status(500).json({ error: 'Errore interno' });
@@ -789,16 +795,19 @@ router.post('/pratiche-dettaglio/:id/nuovo-noleggio-spedito', async (req: Authen
       return;
     }
 
-    const quando = typeof data === 'string' && data ? new Date(data) : new Date();
+    // Senza data, la firma e' di oggi a Roma: dopo la mezzanotte di Roma il
+    // giorno UTC sarebbe ancora quello prima.
+    const { dataLimiteScontoPratica, giornoRomaComeData } = await import('../services/pricing.service.js');
+    const quando = typeof data === 'string' && data ? new Date(data) : giornoRomaComeData();
     if (Number.isNaN(quando.getTime())) { res.status(400).json({ error: 'Data non valida' }); return; }
     quando.setUTCHours(0, 0, 0, 0);
 
     // La data limite della pratica, deroga del backoffice compresa (Sprint 1D)
-    const { dataLimiteScontoPratica } = await import('../services/pricing.service.js');
     const limite = (await dataLimiteScontoPratica(c))!;
     if (quando.getTime() > limite.getTime()) {
       res.status(400).json({
-        error: `Firma del ${quando.toLocaleDateString('it-IT')}: oltre il limite del ${limite.toLocaleDateString('it-IT')}, lo sconto non spetta`,
+        // Giorni civili, non istanti: toLocaleDateString li sposterebbe col fuso del server
+        error: `Firma del ${quando.toISOString().slice(0, 10).split('-').reverse().join('/')}: oltre il limite del ${limite.toISOString().slice(0, 10).split('-').reverse().join('/')}, lo sconto non spetta`,
       });
       return;
     }

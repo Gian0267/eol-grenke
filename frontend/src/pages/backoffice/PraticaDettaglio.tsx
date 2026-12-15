@@ -392,11 +392,13 @@ export default function PraticaDettaglio() {
   // Link di pagamento da dare al cliente a voce o per messaggio
   const [linkPagamento, setLinkPagamento] = useState<string | null>(null);
   const [linkErrore, setLinkErrore] = useState<string | null>(null);
+  const [linkScade, setLinkScade] = useState<{ scade: string; piu_corto: boolean } | null>(null);
   const [copiatoLink, setCopiatoLink] = useState(false);
 
   async function caricaLinkPagamento() {
     setLinkPagamento(null);
     setLinkErrore(null);
+    setLinkScade(null);
     try {
       const res = await fetch(`/api/backoffice/pratiche-dettaglio/${id}/link-pagamento`, {
         credentials: 'include',
@@ -405,6 +407,7 @@ export default function PraticaDettaglio() {
       const body = await res.json();
       if (!res.ok) { setLinkErrore(body.error || 'Link non disponibile'); return; }
       setLinkPagamento(body.link);
+      setLinkScade({ scade: body.scade, piu_corto: !!body.piu_corto });
     } catch {
       setLinkErrore('Non sono riuscito a recuperare il link');
     }
@@ -1139,9 +1142,15 @@ export default function PraticaDettaglio() {
               <Loader2 className="w-4 h-4 animate-spin" /> Recupero il link…
             </p>
           )}
+          {linkScade && (
+            <p className={`text-xs mt-2 ${linkScade.piu_corto ? 'text-amber-700' : 'text-stone'}`}>
+              Valido fino al {new Date(linkScade.scade).toLocaleString('it-IT', { timeZone: 'Europe/Rome' })} (ora di Roma).
+              {linkScade.piu_corto && ' Chiude prima della finestra della pratica: se serve che duri di più, riemettilo dalla sezione "Scadenze e deroghe".'}
+            </p>
+          )}
           <p className="text-xs text-stone mt-2">
             &Egrave; lo stesso link contenuto nella mail. Puoi darlo al cliente al telefono o per messaggio,
-            anche senza mandare la comunicazione.
+            anche senza mandare la comunicazione. Mostrarlo non lo cambia.
           </p>
         </div>
 

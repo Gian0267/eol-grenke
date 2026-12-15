@@ -1,5 +1,6 @@
 import * as configService from './config.service.js';
 import { origineCorrisponde } from '../lib/origine.js';
+import { giornoRoma, termineDaGiornoComunicato } from '../lib/scadenze-eol.js';
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -110,8 +111,9 @@ export function dataLimiteSconto(scadenza: Date, giorniMinimi = 30): Date {
 /**
  * La data limite dello sconto per QUESTA pratica: la deroga del backoffice
  * (Sprint 1D) se c'e', altrimenti la regola di dataLimiteSconto. Stessa
- * rappresentazione della regola (mezzanotte UTC del giorno), cosi' ogni
- * confronto gia' scritto si comporta allo stesso modo con l'una e con l'altra.
+ * rappresentazione della regola (mezzanotte UTC del giorno): e' un GIORNO, non
+ * un istante. Per sapere se e' ancora in tempo usare scontoAncoraInTempo, che
+ * lo tiene valido fino alla mezzanotte di Roma che lo segue.
  */
 export async function dataLimiteScontoPratica(c: {
   data_scadenza?: Date | null;
@@ -123,6 +125,38 @@ export async function dataLimiteScontoPratica(c: {
   return c.data_scadenza
     ? dataLimiteSconto(new Date(c.data_scadenza), await configService.getNumero('sconto_nuovo_noleggio.giorni_minimi', 30))
     : null;
+}
+
+/**
+ * La data limite dello sconto vale per tutto il giorno, in ora di Roma: la
+ * chiusura e' la mezzanotte di Roma che lo segue. `limite` e' nella
+ * rappresentazione di dataLimiteScontoPratica (mezzanotte UTC del giorno).
+ *
+ * Prima ogni controllo confrontava `limite >= adesso`, cioe' l'istante
+ * 00:00 UTC del giorno: lo sconto si chiudeva all'01:00 di Roma (02:00 in ora
+ * legale) proprio dell'ultimo giorno, con la regola come con una deroga.
+ */
+export function chiusuraLimiteSconto(limite: Date): Date {
+  return termineDaGiornoComunicato(limite.toISOString().slice(0, 10)).chiusuraEsclusiva;
+}
+
+/** Lo sconto e' ancora in tempo all'istante `ora` (ultimo giorno compreso). */
+export function scontoAncoraInTempo(limite: Date | null | undefined, ora: Date = new Date()): boolean {
+  return !!limite && ora.getTime() < chiusuraLimiteSconto(limite).getTime();
+}
+
+/**
+ * Giorni di calendario di Roma fra oggi e la data limite: 0 l'ultimo giorno,
+ * negativo quando e' passata.
+ */
+export function giorniAlLimiteSconto(limite: Date, ora: Date = new Date()): number {
+  const oggi = Date.parse(`${giornoRoma(ora)}T00:00:00.000Z`);
+  return Math.round((Date.parse(`${limite.toISOString().slice(0, 10)}T00:00:00.000Z`) - oggi) / 86_400_000);
+}
+
+/** Il giorno di Roma di `ora`, nella stessa rappresentazione della data limite. */
+export function giornoRomaComeData(ora: Date = new Date()): Date {
+  return new Date(`${giornoRoma(ora)}T00:00:00.000Z`);
 }
 
 export interface PrezzoRiacquisto {

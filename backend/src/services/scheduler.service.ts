@@ -15,7 +15,7 @@ import { importiRiacquisto, prezzoRiacquisto } from './pricing.service.js';
 import { pagamentoOnlineAttivo as pagamentoOnlineAttivoPer } from './payment.service.js';
 import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
 import { formatGiornoIt, termineDellaPratica } from '../lib/termine-scelta.js';
-import { marcaSilenzioSeAncoraSenzaScelta, scadenzaLinkPratica, STATI_SENZA_SCELTA, STATO_SILENZIO, terminePagamentoPratica } from './termine-scelta.service.js';
+import { marcaSilenzioSeAncoraSenzaScelta, STATI_SENZA_SCELTA, STATO_SILENZIO, terminePagamentoPratica } from './termine-scelta.service.js';
 import {
   ESCALATION_DEFS, SOLLECITO_DEFS, assegnatarioEscalation, diffDays, leggiRegoleGiro, motivoPerNonInvitare, pianificaPagamenti,
   pianificaPraticheSenzaScelta, scadenzaLinkSecondi, tokenSalvatoRiusabile, type AzioneSaltata, type RegoleGiro,
@@ -774,9 +774,9 @@ export async function inviaRichiestaPagamento(
   // messo a pagare: pagherebbe il prezzo pieno e poi, a contratto firmato,
   // avremmo incassato piu' del dovuto. Si puo' forzare, ma consapevolmente.
   if (pratica.nuovo_noleggio_richiesto_il && !pratica.nuovo_noleggio_spedito_il && !opts?.forza) {
-    const { prezzoRiacquisto: __pr } = await import('./pricing.service.js');
+    const { prezzoRiacquisto: __pr, scontoAncoraInTempo } = await import('./pricing.service.js');
     const limite = (await __pr(pratica)).data_limite;
-    if (limite && limite.getTime() >= Date.now()) {
+    if (limite && scontoAncoraInTempo(limite)) {
       return {
         ok: false,
         errore: `Il cliente ha dichiarato che attivera' un nuovo noleggio e ha tempo fino al ${limite.toLocaleDateString('it-IT')}: chiedendo il pagamento ora pagherebbe il prezzo pieno. Conferma prima la firma del nuovo contratto, oppure forza l'invio.`,
@@ -814,28 +814,55 @@ export async function inviaRichiestaPagamento(
  * E' lo stesso indirizzo che finisce nella mail di invito, ricavato dallo
  * stesso token: cosi' l'operatore al telefono non detta qualcosa di diverso da
  * quello che il cliente si ritrova in casella.
+ *
+ * Solo lettura (Sprint 1D): restituisce il link SALVATO, con la sua scadenza
+ * vera, e non firma mai nulla. Prima, se il token salvato durava meno della
+ * finestra, lo riemetteva e lo salvava senza anteprima, motivazione o audit;
+ * ora la riemissione e' un'azione distinta della sezione "Scadenze e deroghe".
+ * `piu_corto` segnala un link che chiude prima della finestra (per esempio
+ * dopo una deroga): funziona, ma va riemesso se serve che duri di piu'.
  */
 export async function linkPagamentoPratica(
   contrattoId: string,
-): Promise<{ ok: true; link: string; scade: string } | { ok: false; errore: string }> {
+  ora: Date = new Date(),
+): Promise<
+  | { ok: true; link: string; scade: string; finestra_fino_a: string; piu_corto: boolean }
+  | { ok: false; errore: string; da_riemettere?: boolean }
+> {
   const pratica = await prisma.contratto_EOL.findUnique({ where: { id: contrattoId } });
   if (!pratica) return { ok: false, errore: 'Pratica non trovata' };
   if (!pratica.data_scadenza) return { ok: false, errore: 'La pratica non ha una data di scadenza' };
 
-  const token = await tokenClienteValido(pratica);
-  if (!token) {
+  const exp = await scadenzaLinkSecondi(pratica);
+  if (exp === null || exp * 1000 <= ora.getTime()) {
     return {
       ok: false,
-      errore: 'Il contratto e\' troppo vicino alla scadenza (o gia\' scaduto): non e\' piu\' possibile generare un link valido',
+      errore: 'Il contratto e\' troppo vicino alla scadenza (o gia\' scaduto): non e\' piu\' possibile dare un link valido',
     };
   }
 
-  const scade = await scadenzaLinkPratica(
-    new Date(pratica.data_scadenza), termineDellaPratica(pratica), pratica.deroga_termine_pagamento_giorno,
-  );
+  let expSalvato: number | null = null;
+  if (pratica.token_accesso_cliente) {
+    try {
+      const salvato = jwt.verify(pratica.token_accesso_cliente, JWT_SECRET, {
+        clockTimestamp: Math.floor(ora.getTime() / 1000),
+      }) as { contratto_eol_id?: string; exp?: number };
+      if (salvato.contratto_eol_id === pratica.id && typeof salvato.exp === 'number') expSalvato = salvato.exp;
+    } catch { /* scaduto o non valido: si tratta come assente */ }
+  }
+  if (expSalvato === null) {
+    return {
+      ok: false,
+      da_riemettere: true,
+      errore: 'Il link salvato non e\' piu\' valido. Riemettilo dalla sezione "Scadenze e deroghe" (con anteprima e motivazione).',
+    };
+  }
+
   return {
     ok: true,
-    link: `${FRONTEND_URL}/pratica/${token}/riacquisto`,
-    scade: scade.toISOString(),
+    link: `${FRONTEND_URL}/pratica/${pratica.token_accesso_cliente}/riacquisto`,
+    scade: new Date(expSalvato * 1000).toISOString(),
+    finestra_fino_a: new Date(exp * 1000).toISOString(),
+    piu_corto: expSalvato < exp,
   };
 }

@@ -24,7 +24,10 @@ interface Scadenze {
     chiusura: string | null; trascorso: boolean; da_verificare: boolean;
   };
   termine_pagamento: { calcolato: string | null; deroga: string | null; effettivo: string | null; trascorso: boolean };
-  limite_sconto: { calcolato: string | null; deroga: string | null; effettivo: string | null };
+  limite_sconto: {
+    calcolato: string | null; deroga: string | null; effettivo: string | null;
+    chiusura: string | null; trascorso: boolean;
+  };
   apertura_pagamento: { dal_giorno: string | null; anticipata_il: string | null };
   link: { attuale_fino_a: string | null; finestra_fino_a: string | null; finestra_chiusa: boolean; piu_corto_della_finestra: boolean };
 }
@@ -260,7 +263,7 @@ export default function SezioneScadenze({
 
       {riga(
         'Data limite sconto nuovo noleggio',
-        mostra(s.limite_sconto.effettivo),
+        <>{mostra(s.limite_sconto.effettivo)}{s.limite_sconto.effettivo && ' (incluso, ora di Roma)'}{s.limite_sconto.trascorso && <span className="ml-2 text-red-600 font-medium">trascorso</span>}</>,
         derogaInfo(s.limite_sconto.deroga, s.limite_sconto.calcolato, 'calcolata dalla scadenza'),
         s.scadenza_grenke && <>
           {bottone('Deroga', () => apri({ azione: 'DEROGA', voce: 'LIMITE_SCONTO_NUOVO_NOLEGGIO' }, s.limite_sconto.deroga ?? ''))}

@@ -106,7 +106,7 @@ router.get('/sconto-nuovo-noleggio', async (req: AuthenticatedRequest, res: Resp
       return;
     }
 
-    const { dataLimiteScontoPratica } = await import('../services/pricing.service.js');
+    const { dataLimiteScontoPratica, giorniAlLimiteSconto } = await import('../services/pricing.service.js');
     const percentuale = await configService.getNumero('sconto_nuovo_noleggio.percentuale', 15);
 
     const pratiche = await prisma.contratto_EOL.findMany({
@@ -122,8 +122,6 @@ router.get('/sconto-nuovo-noleggio', async (req: AuthenticatedRequest, res: Resp
       },
     });
 
-    const oggi = new Date();
-    oggi.setHours(0, 0, 0, 0);
     let concessi = 0, inScadenza = 0, ancoraInTempo = 0, dichiarati = 0, dichiaratiInScadenza = 0;
 
     for (const p of pratiche) {
@@ -134,7 +132,8 @@ router.get('/sconto-nuovo-noleggio', async (req: AuthenticatedRequest, res: Resp
 
       // Deroga del backoffice compresa (Sprint 1D)
       const limite = (await dataLimiteScontoPratica(p))!;
-      const giorni = Math.ceil((limite.getTime() - oggi.getTime()) / 86400000);
+      // Giorni di calendario di Roma: 0 l'ultimo giorno, che vale ancora
+      const giorni = giorniAlLimiteSconto(limite);
       if (giorni < 0) continue;
       ancoraInTempo++;
       if (giorni <= 15) inScadenza++;
