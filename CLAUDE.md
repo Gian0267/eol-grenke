@@ -34,7 +34,8 @@ npm run typecheck          # runs tsc --noEmit across workspaces
 #   EOL_ADMIN_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_admin_test
 #   EOL_TERMINI_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_termini_test
 #   EOL_INVITI_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_inviti_test
-# The termini and inviti suites run the whole scheduler, which processes every
+#   EOL_ANTEPRIMA_TEST_DB_URL=postgresql://postgres@127.0.0.1:<port>/eol_anteprima_test
+# The termini, inviti and anteprima suites run the whole scheduler, which processes every
 # pratica in the database: give each one its own database.
 npm test
 
@@ -58,6 +59,7 @@ node backend/dist/index.js # serves API + built frontend (NODE_ENV=production)
 - **Entry bootstrap**: `backend/src/index.ts` only registers `uncaughtException`/`unhandledRejection` handlers (printing to **stdout** — Hostinger runtime logs don't show stderr) and dynamically imports `app.ts` (the real server). A final Express error middleware also logs `[ERROR] <method> <path>` to stdout. Keep this structure: it's the only way to see crash causes in the hPanel "Log di runtime".
 - **Listen**: honors `LSNODE_SOCKET` (LiteSpeed Unix socket) with fallback to `BACKEND_PORT`/`PORT`. The `EROFS` socket-cleanup error in logs is harmless noise.
 - **Scheduler in production**: shared hosting may suspend idle apps, so the nightly cron (02:00) may not fire. `GET /api/admin/run-scheduler?secret=$SCHEDULER_TRIGGER_SECRET` exists to trigger it from an external cron (e.g. cron-job.org) — NOT yet configured (deliberately, test phase).
+- **Scheduler preview (read-only, Sprint 1C)**: `GET /api/admin/scheduler/anteprima?riferimento=2026-12-12T03:00[&formato=testo]` (ADMIN/BACKOFFICE_INTERNO session; a reference without a zone is Rome time) or `npx tsx --env-file=backend/.env backend/scripts/anteprima-scheduler.ts --riferimento=... [--json]` (locally that reads PRODUCTION). Shows what the nightly run would do — silenzio, inviti/promemoria di pagamento, solleciti, escalation, skipped actions with the reason — without doing it. Works with `DISABLE_SCHEDULER=1`. The real run and the preview share the same plan (`scheduler-piano.service.ts`): runScheduler plans, then executes. The preview reads inside a `READ ONLY` transaction, so the database refuses any write; it signs no token, writes no audit, sends nothing.
 
 ### Hostinger deploy gotchas (each one cost a broken deploy)
 1. **`NPM_CONFIG_INCLUDE=dev` env var is REQUIRED**: with `NODE_ENV=production`, npm omits devDependencies (typescript, @types/*, vite) and the build fails with TS7016 errors.

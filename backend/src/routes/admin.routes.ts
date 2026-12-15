@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { requireRole } from './auth.routes.js';
 import { ambienteVista, type AuthenticatedRequest } from '../middleware/auth.middleware.js';
 import { runScheduler } from '../services/scheduler.service.js';
+import { anteprimaScheduler, formattaAnteprima, leggiRiferimento } from '../services/anteprima-scheduler.service.js';
 import { verificaCatena } from '../services/audit.service.js';
 import { generaAuditExport } from '../services/pdf.service.js';
 import { resetTestData } from '../services/test-data.service.js';
@@ -27,6 +28,30 @@ router.post('/scheduler/run-now', requireBackofficeAdmin, async (req, res) => {
     res.json({ success: true, report });
   } catch (err) {
     console.error('[Admin] Errore scheduler run-now:', err);
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore interno' });
+  }
+});
+
+// GET /api/admin/scheduler/anteprima?riferimento=2026-12-12T03:00[&formato=testo]
+// Che cosa farebbe il giro notturno a quell'ora (senza fuso = ora di Roma).
+// Sola lettura: funziona anche con DISABLE_SCHEDULER=1 e non scrive nulla.
+router.get('/scheduler/anteprima', requireBackofficeAdmin, async (req, res) => {
+  let riferimento: Date;
+  try {
+    riferimento = leggiRiferimento(req.query.riferimento);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Riferimento non valido' });
+    return;
+  }
+  try {
+    const anteprima = await anteprimaScheduler(riferimento);
+    if (req.query.formato === 'testo') {
+      res.type('text/plain; charset=utf-8').send(formattaAnteprima(anteprima));
+      return;
+    }
+    res.json(anteprima);
+  } catch (err) {
+    console.error('[Admin] Errore anteprima scheduler:', err);
     res.status(500).json({ error: err instanceof Error ? err.message : 'Errore interno' });
   }
 });

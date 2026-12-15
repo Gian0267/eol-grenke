@@ -92,6 +92,7 @@ test('accesso amministrativo con sessioni Passport e PostgreSQL locale', { skip:
     { method: 'GET', path: '/audit/verify/fixture' },
     { method: 'GET', path: '/audit/export/fixture' },
     { method: 'POST', path: '/scheduler/run-now' },
+    { method: 'GET', path: '/scheduler/anteprima' },
     { method: 'POST', path: '/test/reset-pratiche' },
   ];
   const gestioneUtenti = [

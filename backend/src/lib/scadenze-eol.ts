@@ -53,20 +53,30 @@ export function spostaGiorno(giorno: string, giorni: number): string {
   return data.toISOString().slice(0, 10);
 }
 
-function mezzanotteRoma(giorno: string): Date {
-  const atteso = giornoCivileUtc(giorno).getTime();
+/**
+ * L'istante in cui a Roma sono `ora` del `giorno` ('2026-12-12', '03:00:00').
+ * RangeError per un orario che a Roma non esiste (l'ora saltata al passaggio
+ * all'ora legale).
+ */
+export function istanteRoma(giorno: string, ora = '00:00:00'): Date {
+  if (!/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(ora)) throw new RangeError('Ora non valida');
+  const atteso = giornoCivileUtc(giorno).getTime() + Date.parse(`1970-01-01T${ora}Z`);
   let candidato = atteso;
 
-  // Correggiamo lo scarto fra l'orario osservato a Roma e la mezzanotte
-  // desiderata. La correzione usa l'offset del giorno, anche al cambio d'ora.
+  // Correggiamo lo scarto fra l'orario osservato a Roma e quello desiderato.
+  // La correzione usa l'offset del giorno, anche al cambio d'ora.
   for (let tentativo = 0; tentativo < 3; tentativo++) {
     const data = new Date(candidato);
     const locale = partiRoma(data);
-    if (locale.giorno === giorno && locale.ora === '00:00:00') return data;
+    if (locale.giorno === giorno && locale.ora === ora) return data;
     const osservato = Date.parse(`${locale.giorno}T${locale.ora}Z`);
     candidato += atteso - osservato;
   }
-  throw new RangeError('Mezzanotte di Roma non determinabile');
+  throw new RangeError(ora === '00:00:00' ? 'Mezzanotte di Roma non determinabile' : 'Orario di Roma non determinabile');
+}
+
+function mezzanotteRoma(giorno: string): Date {
+  return istanteRoma(giorno, '00:00:00');
 }
 
 export function termineDaGiornoComunicato(ultimoGiorno: string): TermineScelta {

@@ -13,9 +13,13 @@ import { variabiliSconto } from '../lib/sconto-nuovo-noleggio.js';
 import * as configService from './config.service.js';
 import { importiRiacquisto, prezzoRiacquisto, dataLimiteSconto } from './pricing.service.js';
 import { pagamentoOnlineAttivo as pagamentoOnlineAttivoPer } from './payment.service.js';
-import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
+import type { TermineScelta } from '../lib/scadenze-eol.js';
 import { formatGiornoIt, termineDellaPratica } from '../lib/termine-scelta.js';
-import { marcaSilenzioSeAncoraSenzaScelta, scadenzaLinkPratica, STATO_SILENZIO, terminePagamentoPratica } from './termine-scelta.service.js';
+import { marcaSilenzioSeAncoraSenzaScelta, scadenzaLinkPratica, STATI_SENZA_SCELTA, STATO_SILENZIO, terminePagamentoPratica } from './termine-scelta.service.js';
+import {
+  ESCALATION_DEFS, SOLLECITO_DEFS, assegnatarioEscalation, diffDays, leggiRegoleGiro, motivoPerNonInvitare, pianificaPagamenti,
+  pianificaPraticheSenzaScelta, scadenzaLinkSecondi, tokenSalvatoRiusabile, type AzioneSaltata, type RegoleGiro,
+} from './scheduler-piano.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -51,33 +55,6 @@ function formatDate(d: Date): string {
   return d.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' });
 }
 
-function startOfDay(d: Date): Date {
-  const result = new Date(d);
-  result.setHours(0, 0, 0, 0);
-  return result;
-}
-
-function diffDays(scadenza: Date, oggi: Date): number {
-  const diffMs = startOfDay(scadenza).getTime() - startOfDay(oggi).getTime();
-  return Math.round(diffMs / (24 * 60 * 60 * 1000));
-}
-
-interface SollecitoEntry { tipo: string; emailKey: string; timelineKey: string; numero: number }
-interface EscalationEntry { tipo: string; scriptKey: string; timelineKey: string }
-
-const SOLLECITO_DEFS: SollecitoEntry[] = [
-  { tipo: 'SOLLECITO_1', emailKey: 'email.sollecito_1', timelineKey: 'timeline.sollecito_email_1', numero: 1 },
-  { tipo: 'SOLLECITO_2', emailKey: 'email.sollecito_2', timelineKey: 'timeline.sollecito_email_2', numero: 2 },
-  { tipo: 'SOLLECITO_3', emailKey: 'email.sollecito_3', timelineKey: 'timeline.sollecito_email_3', numero: 3 },
-  { tipo: 'SOLLECITO_4', emailKey: 'email.sollecito_4', timelineKey: 'timeline.sollecito_email_4', numero: 4 },
-];
-
-const ESCALATION_DEFS: EscalationEntry[] = [
-  { tipo: 'T_50', scriptKey: 'script.t50', timelineKey: 'timeline.escalation_telefonica_1' },
-  { tipo: 'T_40', scriptKey: 'script.t40', timelineKey: 'timeline.escalation_telefonica_2' },
-  { tipo: 'T_35', scriptKey: 'script.t35', timelineKey: 'timeline.escalation_telefonica_3' },
-];
-
 export interface SchedulerReport {
   data_esecuzione: string;
   pratiche_analizzate: number;
@@ -99,9 +76,40 @@ export interface SchedulerReport {
   errori: string[];
 }
 
-export async function runScheduler(referenceDate?: Date): Promise<SchedulerReport> {
+/** Solo per i test: un punto fra il piano e la sua esecuzione. */
+export interface OpzioniGiro {
+  traPianoEdEsecuzione?: (fase: 'SENZA_SCELTA' | 'PAGAMENTI') => Promise<void>;
+}
+
+const STATI_RIACQUISTO = ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'];
+
+/**
+ * Rilettura al momento di agire. Il piano e' stato fatto per tutte le pratiche
+ * all'inizio della fase: nel frattempo il cliente puo' aver scelto. null = si
+ * procede, altrimenti il motivo per cui l'azione pianificata si scarta.
+ */
+async function sceltaNelFrattempo(contrattoId: string): Promise<string | null> {
+  const p = await prisma.contratto_EOL.findUnique({
+    where: { id: contrattoId },
+    select: { stato: true, _count: { select: { decisioni: true } } },
+  });
+  if (!p) return "pratica non piu' presente";
+  if (!STATI_SENZA_SCELTA.includes(p.stato)) return `nel frattempo la pratica e' passata in ${p.stato}`;
+  if (p._count.decisioni > 0) return "nel frattempo e' arrivata una scelta";
+  return null;
+}
+
+/** Come sopra per gli inviti al pagamento: stato, bonifico dichiarato, incasso, termine. */
+async function pagamentoNelFrattempo(pratica: { id: string; data_scadenza: Date | null }, oggi: Date): Promise<string | null> {
+  const p = await prisma.contratto_EOL.findUnique({ where: { id: pratica.id }, select: { stato: true } });
+  if (!p) return "pratica non piu' presente";
+  if (!STATI_RIACQUISTO.includes(p.stato)) return `nel frattempo la pratica e' passata in ${p.stato}`;
+  const motivo = await motivoPerNonInvitare(pratica, oggi, prisma);
+  return motivo ? `nel frattempo: ${motivo}` : null;
+}
+
+export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = {}): Promise<SchedulerReport> {
   const oggi = referenceDate || new Date();
-  const inizioGiornata = startOfDay(oggi);
 
   const report: SchedulerReport = {
     data_esecuzione: oggi.toISOString(),
@@ -120,30 +128,17 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
     errori: [],
   };
 
-  const SOLLECITO_MAP = new Map<number, SollecitoEntry & { compiledTemplate: HandlebarsTemplateDelegate }>();
-  const ESCALATION_MAP = new Map<number, EscalationEntry & { scriptText: string }>();
+  // Le decisioni le prende il piano (scheduler-piano.service), lo stesso che
+  // mostra l'anteprima; qui si caricano i testi e si esegue.
+  let regole: RegoleGiro;
+  const templateSolleciti = new Map<string, HandlebarsTemplateDelegate>();
+  const scriptEscalation = new Map<string, string>();
   let notificaAgenteTemplate: HandlebarsTemplateDelegate;
-  // Soglia TEMPORANEA in giorni (timeline.deadline_decisione, portata a 20 in
-  // produzione il 10/12/2026). Non e' piu' la regola: la regola e' il termine
-  // salvato sulla pratica. Resta come freno aggiuntivo e separato: il silenzio
-  // richiede termine raggiunto E giorni a scadenza <= soglia. Con 30 non frena
-  // mai (ogni termine e' al piu' T-30); va riportata a 30 solo dopo aver
-  // verificato le date storiche.
-  let sogliaSilenzioGiorni: number;
-
   try {
-    for (const def of SOLLECITO_DEFS) {
-      const giorni = await configService.getNumero(def.timelineKey);
-      const tpl = await loadTemplateFromDb(def.emailKey);
-      SOLLECITO_MAP.set(giorni, { ...def, compiledTemplate: tpl });
-    }
+    for (const def of SOLLECITO_DEFS) templateSolleciti.set(def.tipo, await loadTemplateFromDb(def.emailKey));
     notificaAgenteTemplate = await loadTemplateFromDb('email.notifica_agente_escalation');
-    for (const def of ESCALATION_DEFS) {
-      const giorni = await configService.getNumero(def.timelineKey);
-      const scriptText = await loadScriptFromDb(def.scriptKey);
-      ESCALATION_MAP.set(giorni, { ...def, scriptText });
-    }
-    sogliaSilenzioGiorni = await configService.getNumero('timeline.deadline_decisione', 30);
+    for (const def of ESCALATION_DEFS) scriptEscalation.set(def.tipo, await loadScriptFromDb(def.scriptKey));
+    regole = await leggiRegoleGiro();
   } catch (err) {
     const msg = `Errore caricamento template: ${err instanceof Error ? err.message : String(err)}`;
     report.errori.push(msg);
@@ -151,171 +146,94 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
     return report;
   }
 
-  const pratiche = await prisma.contratto_EOL.findMany({
-    where: {
-      stato: { in: ['COMUNICAZIONE_INVIATA', 'IN_ATTESA_DECISIONE'] },
-    },
-    include: {
-      cliente: true,
-      agente_assegnato: true,
-      decisioni: true,
-      comunicazioni: { orderBy: { data_invio: 'desc' } },
-    },
-  });
+  const contaSaltate = (saltate: AzioneSaltata<{ contratto_nsm_id: string }>[]) => {
+    for (const s of saltate) {
+      if (s.contatore) report[s.contatore]++;
+      console.log(`[Scheduler] Skip ${s.fase}${s.tipo ? ` ${s.tipo}` : ''} per ${s.pratica.contratto_nsm_id}: ${s.motivo}`);
+    }
+  };
 
-  report.pratiche_analizzate = pratiche.length;
-  console.log(`[Scheduler] ${pratiche.length} pratiche da analizzare (data di riferimento: ${formatDate(oggi)})`);
-
-  for (const pratica of pratiche) {
+  const piano = await pianificaPraticheSenzaScelta(oggi, regole, prisma);
+  report.pratiche_analizzate = piano.pratiche.length;
+  console.log(`[Scheduler] ${piano.pratiche.length} pratiche da analizzare (data di riferimento: ${formatDate(oggi)})`);
+  for (const pratica of piano.pratiche) {
     if (!pratica.data_scadenza) continue;
-    const giorni = diffDays(pratica.data_scadenza, oggi);
-    const termine = termineDellaPratica(pratica);
-    console.log(`[Scheduler] Pratica ${pratica.contratto_nsm_id}: ${giorni} giorni a scadenza, termine scelta ${termine?.ultimoGiorno ?? 'da verificare'}`);
+    console.log(`[Scheduler] Pratica ${pratica.contratto_nsm_id}: ${diffDays(pratica.data_scadenza, oggi)} giorni a scadenza, termine scelta ${termineDellaPratica(pratica)?.ultimoGiorno ?? 'da verificare'}`);
+  }
+  contaSaltate(piano.saltate);
+  await opzioni.traPianoEdEsecuzione?.('SENZA_SCELTA');
 
-    // --- SOLLECITI EMAIL ---
-    const sollecitoCfg = SOLLECITO_MAP.get(giorni);
-    if (sollecitoCfg) {
-      if (!termine || termineRaggiunto(termine, oggi)) {
-        // Un sollecito ripete il termine: non si manda con un giorno incerto
-        // ne' con uno gia' passato. Il recupero dei solleciti saltati e' lo
-        // Sprint 1B.
-        console.log(`[Scheduler] Skip sollecito ${sollecitoCfg.tipo} per ${pratica.contratto_nsm_id}: termine ${termine ? 'trascorso' : 'da verificare'}`);
+  // --- SOLLECITI EMAIL ---
+  for (const { pratica, def, termine } of piano.solleciti) {
+    try {
+      const cambiato = await sceltaNelFrattempo(pratica.id);
+      if (cambiato) {
         report.solleciti_skippati++;
-      } else if (pratica.cliente.opt_out_comunicazioni) {
-        console.log(`[Scheduler] Skip sollecito ${sollecitoCfg.tipo} per ${pratica.contratto_nsm_id}: opt-out`);
-        report.solleciti_skippati++;
-      } else {
-        const giàInviato = await prisma.comunicazione.findFirst({
-          where: {
-            contratto_eol_id: pratica.id,
-            tipo: sollecitoCfg.tipo,
-            data_invio: { gte: inizioGiornata },
-          },
-        });
-
-        if (giàInviato) {
-          console.log(`[Scheduler] Skip sollecito ${sollecitoCfg.tipo} per ${pratica.contratto_nsm_id}: già inviato oggi`);
-          report.solleciti_skippati++;
-        } else {
-          try {
-            await inviaSollecito(pratica, termine, { tipo: sollecitoCfg.tipo, template: sollecitoCfg.emailKey, numero: sollecitoCfg.numero }, sollecitoCfg.compiledTemplate);
-            report.solleciti_inviati++;
-          } catch (err) {
-            const msg = `Errore sollecito ${sollecitoCfg.tipo} per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
-            report.errori.push(msg);
-            console.error(`[Scheduler] ${msg}`);
-          }
-        }
+        console.log(`[Scheduler] Skip SOLLECITO ${def.tipo} per ${pratica.contratto_nsm_id}: ${cambiato}`);
+        continue;
       }
+      await inviaSollecito(pratica, termine, { tipo: def.tipo, template: def.emailKey, numero: def.numero }, templateSolleciti.get(def.tipo)!);
+      report.solleciti_inviati++;
+    } catch (err) {
+      const msg = `Errore sollecito ${def.tipo} per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
+      report.errori.push(msg);
+      console.error(`[Scheduler] ${msg}`);
     }
+  }
 
-    // --- ESCALATION TELEFONICA ---
-    const escalationCfg = ESCALATION_MAP.get(giorni);
-    if (escalationCfg) {
-      const giàCreato = await prisma.task_Escalation.findFirst({
-        where: {
-          contratto_eol_id: pratica.id,
-          tipo: escalationCfg.tipo,
-        },
-      });
-
-      if (giàCreato) {
-        console.log(`[Scheduler] Skip escalation ${escalationCfg.tipo} per ${pratica.contratto_nsm_id}: già esistente`);
+  // --- ESCALATION TELEFONICA ---
+  for (const { pratica, def, assegnatario } of piano.escalation) {
+    try {
+      const cambiato = await sceltaNelFrattempo(pratica.id);
+      if (cambiato) {
         report.escalation_skippati++;
-      } else {
-        try {
-          await creaEscalation(
-            pratica,
-            { tipo: escalationCfg.tipo, script: escalationCfg.scriptKey },
-            escalationCfg.scriptText,
-            notificaAgenteTemplate!,
-          );
-          report.escalation_creati++;
-        } catch (err) {
-          const msg = `Errore escalation ${escalationCfg.tipo} per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
-          report.errori.push(msg);
-          console.error(`[Scheduler] ${msg}`);
-        }
+        console.log(`[Scheduler] Skip ESCALATION ${def.tipo} per ${pratica.contratto_nsm_id}: ${cambiato}`);
+        continue;
       }
+      await creaEscalation(pratica, { tipo: def.tipo, script: def.scriptKey }, scriptEscalation.get(def.tipo)!, notificaAgenteTemplate!, assegnatario);
+      report.escalation_creati++;
+    } catch (err) {
+      const msg = `Errore escalation ${def.tipo} per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
+      report.errori.push(msg);
+      console.error(`[Scheduler] ${msg}`);
     }
+  }
 
-    // --- TERMINE SCELTA → SILENZIO ---
-    // Solo a termine raggiunto (mezzanotte di Roma dopo l'ultimo giorno) e
-    // solo se la pratica e' ancora senza scelta nel momento in cui si scrive.
-    if (!termine) {
-      if (pratica.decisioni.length === 0) {
-        console.log(`[Scheduler] Silenzio sospeso per ${pratica.contratto_nsm_id}: termine della scelta da verificare`);
-        report.silenzio_sospesi_termine_da_verificare++;
+  // --- TERMINE SCELTA → SILENZIO ---
+  // La scrittura resta condizionata: se nel frattempo e' arrivata una scelta
+  // non si marca nulla.
+  for (const { pratica, termine } of piano.silenzio) {
+    try {
+      if (await marcaSilenzio(pratica, termine)) {
+        report.silenzio_marcati++;
+      } else {
+        console.log(`[Scheduler] Silenzio NON marcato per ${pratica.contratto_nsm_id}: nel frattempo e' arrivata una scelta`);
+        report.silenzio_evitati_scelta_arrivata++;
       }
-    } else if (
-      termineRaggiunto(termine, oggi)
-      && giorni <= sogliaSilenzioGiorni
-      && pratica.decisioni.length === 0
-      && pratica.stato !== STATO_SILENZIO
-    ) {
-      try {
-        if (await marcaSilenzio(pratica, termine)) {
-          report.silenzio_marcati++;
-        } else {
-          console.log(`[Scheduler] Silenzio NON marcato per ${pratica.contratto_nsm_id}: nel frattempo e' arrivata una scelta`);
-          report.silenzio_evitati_scelta_arrivata++;
-        }
-      } catch (err) {
-        const msg = `Errore silenzio per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
-        report.errori.push(msg);
-        console.error(`[Scheduler] ${msg}`);
-      }
+    } catch (err) {
+      const msg = `Errore silenzio per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
+      report.errori.push(msg);
+      console.error(`[Scheduler] ${msg}`);
     }
   }
 
   // --- INVITI PAGAMENTO RIACQUISTO (invito a T-26, promemoria a T-23) ---
   try {
-    const giorniPagamento = await configService.getNumero('timeline.pagamento_riacquisto', 26);
-    const giorniPromemoria = await configService.getNumero('timeline.invito_pagamento_promemoria', 23);
-    // DECISIONE_RIACQUISTO_IN_CORSO lo imposta il flusso cliente; quando la
-    // decisione la registra il backoffice lo stato resta DECISIONE_RIACQUISTO.
-    // Selezionarne uno solo lasciava senza invito al pagamento tutti i clienti
-    // gestiti manualmente (rilevato il 08/09/2026: tre pratiche reali oltre il
-    // T-26 e nessun invito partito).
-    const praticheRiacquisto = await prisma.contratto_EOL.findMany({
-      where: { stato: { in: ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'] } },
-      include: { cliente: true },
-    });
+    const pianoPagamenti = await pianificaPagamenti(oggi, regole, prisma);
+    contaSaltate(pianoPagamenti.saltate);
+    await opzioni.traPianoEdEsecuzione?.('PAGAMENTI');
 
-    for (const pratica of praticheRiacquisto) {
-      if (!pratica.data_scadenza) continue;
-      const giorniMancanti = diffDays(pratica.data_scadenza, oggi);
-      if (giorniMancanti > giorniPagamento) continue;
-
-      // Quale invio toccherebbe oggi: il primo invito (dal T-26) oppure il
-      // promemoria (dal T-23), mai lo stesso giorno del primo invito.
-      const giàInviato = await prisma.comunicazione.findFirst({
-        where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO' },
-      });
-      let promemoria = false;
-      if (giàInviato) {
-        if (giorniMancanti > giorniPromemoria) continue;
-        const promemoriaInviato = await prisma.comunicazione.findFirst({
-          where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO_PROMEMORIA' },
-        });
-        if (promemoriaInviato) continue;
-        const invitoOggi = await prisma.comunicazione.findFirst({
-          where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO', data_invio: { gte: inizioGiornata } },
-        });
-        if (invitoOggi) continue;
-        promemoria = true;
-      }
+    for (const { pratica, promemoria } of pianoPagamenti.invii) {
       const che = promemoria ? 'promemoria' : 'invito';
-
-      // Stesso controllo per invito e promemoria (Sprint 1B).
-      const motivo = await motivoPerNonInvitare(pratica, oggi);
-      if (motivo) {
-        report.inviti_pagamento_saltati++;
-        console.log(`[Scheduler] Skip ${che} pagamento per ${pratica.contratto_nsm_id}: ${motivo}`);
-        continue;
-      }
-
       try {
+        const cambiato = await pagamentoNelFrattempo(pratica, oggi);
+        if (cambiato) {
+          report.inviti_pagamento_saltati++;
+          console.log(`[Scheduler] Skip ${che} pagamento per ${pratica.contratto_nsm_id}: ${cambiato}`);
+          continue;
+        }
+        // Il link si ricontrolla qui, all'ora vera dell'invio: il piano lo
+        // prevede all'istante di riferimento.
         const esito = await inviaInvitoPagamento(pratica, { promemoria });
         if (esito.inviato) {
           report.inviti_pagamento_inviati++;
@@ -363,22 +281,14 @@ export async function runScheduler(referenceDate?: Date): Promise<SchedulerRepor
  * passata restituisce null, perche' a quel punto un link non deve funzionare.
  */
 async function tokenClienteValido(pratica: any): Promise<string | null> {
-  if (!pratica.data_scadenza) return null;
-  const exp = Math.floor((await scadenzaLinkPratica(new Date(pratica.data_scadenza), termineDellaPratica(pratica))).getTime() / 1000);
-  if (exp * 1000 <= Date.now()) return null;
+  const exp = await scadenzaLinkSecondi(pratica);
+  if (exp === null || exp * 1000 <= Date.now()) return null;
 
-  if (pratica.token_accesso_cliente) {
-    try {
-      const salvato = jwt.verify(pratica.token_accesso_cliente, JWT_SECRET) as { contratto_eol_id?: string; exp?: number };
-      // Si riusa solo se e' di questa pratica e dura quanto deve: un link
-      // storico che muore prima della fine del giorno di scelta (il T-21
-      // scadeva all'01:00 dell'ultimo giorno) viene sostituito. Il vecchio
-      // resta valido fino alla sua scadenza: nessun link gia' consegnato cambia.
-      if (salvato.contratto_eol_id === pratica.id && (salvato.exp ?? 0) >= exp) {
-        return pratica.token_accesso_cliente;
-      }
-    } catch { /* scaduto o non verificabile: se ne conia uno nuovo */ }
-  }
+  // Si riusa solo se e' di questa pratica e dura quanto deve: un link
+  // storico che muore prima della fine del giorno di scelta (il T-21
+  // scadeva all'01:00 dell'ultimo giorno) viene sostituito. Il vecchio
+  // resta valido fino alla sua scadenza: nessun link gia' consegnato cambia.
+  if (tokenSalvatoRiusabile(pratica, exp, new Date())) return pratica.token_accesso_cliente;
 
   const token = jwt.sign(
     { contratto_eol_id: pratica.id, cliente_id: pratica.cliente_id, exp },
@@ -485,34 +395,18 @@ async function creaEscalation(
   cfg: { tipo: string; script: string },
   scriptText: string,
   notificaTemplate: HandlebarsTemplateDelegate,
+  assegnatario?: Awaited<ReturnType<typeof assegnatarioEscalation>>,
 ): Promise<void> {
   const monteCanoni = Number(pratica.monte_canoni);
-  let assegnatoAId: string;
-  let nomeAgente: string;
-  let emailAgente: string;
-
-  if (cfg.tipo === 'T_35' && monteCanoni >= 5000) {
-    const capoArea = await prisma.utente_NSM.findFirst({
-      where: { ruolo: 'CAPO_AREA', attivo: true },
-    });
-    if (capoArea) {
-      assegnatoAId = capoArea.id;
-      nomeAgente = `${capoArea.nome} ${capoArea.cognome}`;
-      emailAgente = capoArea.email;
-    } else {
-      assegnatoAId = pratica.agente_assegnato_id || '';
-      nomeAgente = pratica.agente_assegnato ? `${pratica.agente_assegnato.nome} ${pratica.agente_assegnato.cognome}` : 'N/D';
-      emailAgente = pratica.agente_assegnato?.email || '';
-    }
-  } else {
-    assegnatoAId = pratica.agente_assegnato_id || '';
-    nomeAgente = pratica.agente_assegnato ? `${pratica.agente_assegnato.nome} ${pratica.agente_assegnato.cognome}` : 'N/D';
-    emailAgente = pratica.agente_assegnato?.email || '';
-  }
-
-  if (!assegnatoAId) {
+  // Chi riceve il task lo decide il piano (agente, o capo area al T-35 sopra
+  // i 5.000 euro); chiamata da sola, lo si ricalcola con la stessa regola.
+  const scelto = assegnatario !== undefined ? assegnatario : await assegnatarioEscalation(pratica, cfg.tipo, prisma);
+  if (!scelto) {
     throw new Error(`Nessun agente assegnato per pratica ${pratica.contratto_nsm_id}`);
   }
+  const assegnatoAId = scelto.id;
+  const nomeAgente = scelto.nome;
+  const emailAgente = scelto.email;
 
   const task = await prisma.task_Escalation.create({
     data: {
@@ -648,31 +542,6 @@ async function marcaSilenzio(pratica: any, termine: TermineScelta): Promise<bool
 
   console.log(`[Scheduler] Pratica ${pratica.contratto_nsm_id} marcata SILENZIO_PERDITA_DEFINITIVA`);
   return true;
-}
-
-/**
- * Perche' l'invito (o il promemoria) al pagamento non va spedito oggi, o null
- * se va spedito. Stesso controllo per il primo invito e per il promemoria:
- *  - l'ultimo giorno utile per pagare e' trascorso (ora di Roma): il termine e'
- *    quello dello Sprint 1A, lo stesso scritto nella mail e a cui arriva il link;
- *  - il cliente ha gia' dichiarato un bonifico, in attesa di verifica;
- *  - il pagamento risulta completato.
- */
-async function motivoPerNonInvitare(pratica: any, ora: Date): Promise<string | null> {
-  const termine = await terminePagamentoPratica(new Date(pratica.data_scadenza));
-  if (termineRaggiunto(termine, ora)) {
-    return `termine per pagare trascorso (ultimo giorno ${formatGiornoIt(termine.ultimoGiorno)})`;
-  }
-  const pagamento = await prisma.pagamento.findFirst({
-    where: {
-      contratto_eol_id: pratica.id,
-      OR: [{ stato: 'COMPLETATO' }, { stato: 'DICHIARATO', metodo: 'BONIFICO' }],
-    },
-    orderBy: { stato: 'asc' }, // COMPLETATO prima di DICHIARATO
-  });
-  if (pagamento?.stato === 'COMPLETATO') return 'pagamento completato';
-  if (pagamento) return 'bonifico dichiarato, in attesa di verifica';
-  return null;
 }
 
 /**
