@@ -15,7 +15,10 @@ import { importiRiacquisto, prezzoRiacquisto } from './pricing.service.js';
 import { pagamentoOnlineAttivo as pagamentoOnlineAttivoPer } from './payment.service.js';
 import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
 import { formatGiornoIt, termineDellaPratica } from '../lib/termine-scelta.js';
-import { marcaSilenzioSeAncoraSenzaScelta, STATI_SENZA_SCELTA, STATO_SILENZIO, terminePagamentoPratica } from './termine-scelta.service.js';
+import {
+  marcaSilenzioSeAncoraSenzaScelta, MOTIVO_NUOVO_NOLEGGIO_IN_VERIFICA, nuovoNoleggioInVerifica, STATI_SENZA_SCELTA, STATO_SILENZIO,
+  terminePagamentoPratica,
+} from './termine-scelta.service.js';
 import {
   ESCALATION_DEFS, SOLLECITO_DEFS, assegnatarioEscalation, diffDays, leggiRegoleGiro, motivoPerNonInvitare, pianificaPagamenti,
   pianificaPraticheSenzaScelta, scadenzaLinkSecondi, tokenSalvatoRiusabile, type AzioneSaltata, type RegoleGiro,
@@ -67,6 +70,10 @@ export interface SchedulerReport {
   silenzio_evitati_scelta_arrivata: number;
   /** Pratiche comunicate senza termine confermato: niente silenzio automatico. */
   silenzio_sospesi_termine_da_verificare: number;
+  /** Sprint 1E: termine raggiunto, ma il cliente ha dichiarato un nuovo noleggio e la firma e' da verificare. */
+  silenzio_sospesi_nuovo_noleggio: number;
+  /** Sprint 1E: come sopra, ma la dichiarazione e' arrivata fra il piano e la scrittura. */
+  silenzio_evitati_nuovo_noleggio: number;
   inviti_pagamento_inviati: number;
   /** Inviti e promemoria non spediti: termine per pagare trascorso, bonifico dichiarato o pagamento completato. */
   inviti_pagamento_saltati: number;
@@ -97,6 +104,19 @@ async function sceltaNelFrattempo(contrattoId: string): Promise<string | null> {
   if (!STATI_SENZA_SCELTA.includes(p.stato)) return `nel frattempo la pratica e' passata in ${p.stato}`;
   if (p._count.decisioni > 0) return "nel frattempo e' arrivata una scelta";
   return null;
+}
+
+/**
+ * Solo per il resoconto: il silenzio non e' stato scritto perche' la pratica,
+ * ancora senza scelta, ha nel frattempo una dichiarazione di nuovo noleggio da
+ * verificare (Sprint 1E)? Altrimenti a fermarlo e' stata una scelta.
+ */
+async function nuovoNoleggioNelFrattempo(contrattoId: string): Promise<boolean> {
+  const p = await prisma.contratto_EOL.findUnique({
+    where: { id: contrattoId },
+    select: { stato: true, nuovo_noleggio_richiesto_il: true, nuovo_noleggio_spedito_il: true, _count: { select: { decisioni: true } } },
+  });
+  return !!p && STATI_SENZA_SCELTA.includes(p.stato) && p._count.decisioni === 0 && nuovoNoleggioInVerifica(p);
 }
 
 /**
@@ -143,6 +163,8 @@ export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = 
     silenzio_marcati: 0,
     silenzio_evitati_scelta_arrivata: 0,
     silenzio_sospesi_termine_da_verificare: 0,
+    silenzio_sospesi_nuovo_noleggio: 0,
+    silenzio_evitati_nuovo_noleggio: 0,
     inviti_pagamento_inviati: 0,
     inviti_pagamento_saltati: 0,
     inviti_pagamento_senza_link: 0,
@@ -237,6 +259,9 @@ export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = 
     try {
       if (await marcaSilenzio(pratica, termine)) {
         report.silenzio_marcati++;
+      } else if (await nuovoNoleggioNelFrattempo(pratica.id)) {
+        console.log(`[Scheduler] Silenzio NON marcato per ${pratica.contratto_nsm_id}: ${MOTIVO_NUOVO_NOLEGGIO_IN_VERIFICA.toLowerCase()}`);
+        report.silenzio_evitati_nuovo_noleggio++;
       } else {
         console.log(`[Scheduler] Silenzio NON marcato per ${pratica.contratto_nsm_id}: nel frattempo e' arrivata una scelta`);
         report.silenzio_evitati_scelta_arrivata++;
@@ -773,7 +798,7 @@ export async function inviaRichiestaPagamento(
   // Chi ha dichiarato che attivera' un nuovo noleggio e ha ancora tempo non va
   // messo a pagare: pagherebbe il prezzo pieno e poi, a contratto firmato,
   // avremmo incassato piu' del dovuto. Si puo' forzare, ma consapevolmente.
-  if (pratica.nuovo_noleggio_richiesto_il && !pratica.nuovo_noleggio_spedito_il && !opts?.forza) {
+  if (nuovoNoleggioInVerifica(pratica) && !opts?.forza) {
     const { prezzoRiacquisto: __pr, scontoAncoraInTempo } = await import('./pricing.service.js');
     const limite = (await __pr(pratica)).data_limite;
     if (limite && scontoAncoraInTempo(limite)) {

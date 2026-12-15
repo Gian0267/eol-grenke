@@ -171,6 +171,7 @@ export default function ListaPratiche() {
   const [daIncassare, setDaIncassare] = useState(searchParams.get('da_incassare') === 'true');
   // Termine della scelta da verificare (Sprint 1A): arriva dalla dashboard
   const [termineDaVerificare, setTermineDaVerificare] = useState(searchParams.get('termine_da_verificare') === 'true');
+  const [nuovoNoleggioDaVerificare, setNuovoNoleggioDaVerificare] = useState(searchParams.get('nuovo_noleggio_da_verificare') === 'true');
 
   /* --- Table state --- */
   const [sortBy, setSortBy] = useState(searchParams.get('sortBy') ?? 'updated_at');
@@ -219,9 +220,10 @@ export default function ListaPratiche() {
       if (rischioSilenzio) params.set('rischio_silenzio', 'true');
       if (daIncassare) params.set('da_incassare', 'true');
       if (termineDaVerificare) params.set('termine_da_verificare', 'true');
+      if (nuovoNoleggioDaVerificare) params.set('nuovo_noleggio_da_verificare', 'true');
       return params.toString();
     },
-    [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare, termineDaVerificare, page, sortBy, sortOrder],
+    [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare, termineDaVerificare, nuovoNoleggioDaVerificare, page, sortBy, sortOrder],
   );
 
   /* --- Fetch pratiche --- */
@@ -310,11 +312,12 @@ export default function ListaPratiche() {
     if (rischioSilenzio) params.set('rischio_silenzio', 'true');
     if (daIncassare) params.set('da_incassare', 'true');
     if (termineDaVerificare) params.set('termine_da_verificare', 'true');
+    if (nuovoNoleggioDaVerificare) params.set('nuovo_noleggio_da_verificare', 'true');
     if (page > 1) params.set('page', String(page));
     if (sortBy !== 'updated_at') params.set('sortBy', sortBy);
     if (sortOrder !== 'desc') params.set('sortOrder', sortOrder);
     setSearchParams(params, { replace: true });
-  }, [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare, termineDaVerificare, page, sortBy, sortOrder, setSearchParams]);
+  }, [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare, termineDaVerificare, nuovoNoleggioDaVerificare, page, sortBy, sortOrder, setSearchParams]);
 
   /* --- Handlers --- */
   function handleFilter() {
@@ -338,6 +341,7 @@ export default function ListaPratiche() {
     setRischioSilenzio(false);
     setDaIncassare(false);
     setTermineDaVerificare(false);
+    setNuovoNoleggioDaVerificare(false);
     setSortBy('updated_at');
     setSortOrder('desc');
     setPage(1);
@@ -465,7 +469,7 @@ export default function ListaPratiche() {
   // Cambiare filtro cambia l'insieme: una selezione "tutte" non vale piu'.
   useEffect(() => {
     setSelezioneEstesa(false);
-  }, [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare, termineDaVerificare]);
+  }, [stato, agenteId, dataScadenzaFrom, dataScadenzaTo, origine, agenzia, cliente, contratto, decisione, rischioSilenzio, daIncassare, termineDaVerificare, nuovoNoleggioDaVerificare]);
 
   /** Estende la selezione a tutte le pratiche del filtro, non solo alla pagina. */
   async function selezionaTutteDelFiltro() {
@@ -691,6 +695,20 @@ export default function ListaPratiche() {
                 className="w-4 h-4 rounded border-border text-flex focus:ring-flex/30"
               />
               <span className="text-sm text-graphite">Termine da verificare</span>
+            </label>
+          </div>
+
+          {/* Nuovo noleggio dichiarato, firma da verificare (Sprint 1E): le
+              pratiche senza scelta non vanno in silenzio finche' resta cosi'. */}
+          <div className="flex items-end pb-1">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={nuovoNoleggioDaVerificare}
+                onChange={(e) => setNuovoNoleggioDaVerificare(e.target.checked)}
+                className="w-4 h-4 rounded border-border text-flex focus:ring-flex/30"
+              />
+              <span className="text-sm text-graphite">Nuovo noleggio da verificare</span>
             </label>
           </div>
         </div>

@@ -71,6 +71,42 @@ export async function terminePagamentoPratica(p: CampiPagamento): Promise<Termin
 export const STATO_SILENZIO = 'SILENZIO_PERDITA_DEFINITIVA';
 /** Gli stati in cui la pratica e' comunicata e ancora senza scelta. */
 export const STATI_SENZA_SCELTA = ['COMUNICAZIONE_INVIATA', 'IN_ATTESA_DECISIONE'];
+
+// ─── Nuovo noleggio dichiarato, firma da verificare (Sprint 1E) ───────────
+//
+// Il cliente dichiara dall'area riservata che attivera' un nuovo noleggio
+// (nuovo_noleggio_richiesto_il, scritto una volta sola). Non e' una scelta:
+// niente Decisione_Cliente, niente cambio di stato. La verifica la chiude il
+// backoffice confermando la firma (nuovo_noleggio_spedito_il), oppure
+// registrando una decisione, che porta la pratica fuori dagli stati senza
+// scelta. "Revoca lo sconto" toglie la conferma: la dichiarazione torna da
+// verificare. Finche' la verifica e' in corso il giro non marca il silenzio.
+// La dichiarazione, da sola, non tocca scadenze, firme o stati.
+
+export const MOTIVO_NUOVO_NOLEGGIO_IN_VERIFICA = 'Nuovo noleggio dichiarato, verifica in corso';
+
+/** Stati in cui una dichiarazione non ha piu' nulla da verificare: pratica conclusa o gia' persa. */
+export const STATI_CONCLUSI_NUOVO_NOLEGGIO = ['RIACQUISTO_PAGATO', STATO_SILENZIO, 'CHIUSA', 'FLEX_ATTIVO'];
+
+export function nuovoNoleggioInVerifica(p: {
+  nuovo_noleggio_richiesto_il: Date | null;
+  nuovo_noleggio_spedito_il: Date | null;
+}): boolean {
+  return p.nuovo_noleggio_richiesto_il != null && p.nuovo_noleggio_spedito_il == null;
+}
+
+/**
+ * Pratiche con una dichiarazione di nuovo noleggio ancora da verificare. Stessa
+ * condizione per lista pratiche e dashboard; il giro la applica alle sole
+ * pratiche senza scelta, le uniche che potrebbe mettere in silenzio.
+ */
+export function whereNuovoNoleggioDaVerificare(): Prisma.Contratto_EOLWhereInput {
+  return {
+    nuovo_noleggio_richiesto_il: { not: null },
+    nuovo_noleggio_spedito_il: null,
+    stato: { notIn: STATI_CONCLUSI_NUOVO_NOLEGGIO },
+  };
+}
 const RECAPITO = 'Per assistenza contatta Noleggio Su Misura allo 011 4557949.';
 
 export type MotivoRifiuto = 'TERMINE_SCELTA_SCADUTO' | 'PRATICA_IN_SILENZIO' | 'DECISIONE_GIA_REGISTRATA';
@@ -210,7 +246,8 @@ export async function registraSceltaEntroTermine<T>(
 /**
  * Marca il silenzio solo se la pratica e' ancora senza scelta, in un'unica
  * istruzione condizionata. Restituisce false se nel frattempo e' arrivata una
- * scelta (o la pratica e' cambiata): in quel caso non si fa nient'altro.
+ * scelta, una dichiarazione di nuovo noleggio da verificare (Sprint 1E) o la
+ * pratica e' cambiata: in quel caso non si fa nient'altro.
  *
  * `giornoTermine` e' il termine su cui il giro ha deciso. Se nel frattempo il
  * backoffice ha impostato o tolto una deroga (Sprint 1D) e il termine che vale
@@ -231,7 +268,10 @@ export async function marcaSilenzioSeAncoraSenzaScelta(contrattoId: string, gior
        AND NOT EXISTS (
          SELECT 1 FROM "Richiesta_Contatto" r
           WHERE r."contratto_eol_id" = c."id" AND r."origine" = 'STEP_PRE_PAGAMENTO'
-       )`;
+       )
+       -- Sprint 1E: una dichiarazione di nuovo noleggio arrivata dopo il piano
+       -- ferma il silenzio (stessa condizione di nuovoNoleggioInVerifica).
+       AND (c."nuovo_noleggio_richiesto_il" IS NULL OR c."nuovo_noleggio_spedito_il" IS NOT NULL)`;
   return count === 1;
 }
 

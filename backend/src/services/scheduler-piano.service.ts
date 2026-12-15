@@ -17,7 +17,9 @@ import jwt from 'jsonwebtoken';
 import * as configService from './config.service.js';
 import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
 import { formatGiornoIt, termineDellaPratica } from '../lib/termine-scelta.js';
-import { scadenzaLinkPratica, STATO_SILENZIO, terminePagamentoPratica } from './termine-scelta.service.js';
+import {
+  MOTIVO_NUOVO_NOLEGGIO_IN_VERIFICA, nuovoNoleggioInVerifica, scadenzaLinkPratica, STATO_SILENZIO, terminePagamentoPratica,
+} from './termine-scelta.service.js';
 
 const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
 
@@ -101,6 +103,7 @@ export type ContatoreSalto =
   | 'escalation_skippati'
   | 'silenzio_sospesi_termine_da_verificare'
   | 'silenzio_evitati_scelta_arrivata'
+  | 'silenzio_sospesi_nuovo_noleggio'
   | 'inviti_pagamento_saltati';
 
 export interface AzioneSaltata<P> {
@@ -244,6 +247,14 @@ export async function pianificaPraticheSenzaScelta(
       if (pratica.decisioni.length > 0) {
         const scelte = [...new Set(pratica.decisioni.map(d => d.opzione_scelta))].join(', ');
         piano.saltate.push({ fase: 'SILENZIO', pratica, motivo: `scelta registrata (${scelte})`, contatore: null });
+      } else if (nuovoNoleggioInVerifica(pratica)) {
+        // Sprint 1E: il cliente ha dichiarato un nuovo noleggio e la firma non
+        // e' ancora confermata. Prima della soglia, perche' il motivo resti
+        // visibile anche nei giorni in cui la soglia sospenderebbe comunque.
+        piano.saltate.push({
+          fase: 'SILENZIO', pratica, motivo: MOTIVO_NUOVO_NOLEGGIO_IN_VERIFICA,
+          contatore: 'silenzio_sospesi_nuovo_noleggio',
+        });
       } else if (giorni > regole.sogliaSilenzioGiorni) {
         piano.saltate.push({
           fase: 'SILENZIO', pratica, contatore: null,

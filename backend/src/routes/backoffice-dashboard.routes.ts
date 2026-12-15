@@ -2,7 +2,7 @@ import { Router, Response } from 'express';
 import { STATI_DA_INCASSARE } from './backoffice-advanced.routes.js';
 import { AuthenticatedRequest, ambienteVista, verifyBackofficeToken } from '../middleware/auth.middleware.js';
 import { prisma } from '../lib/db.js';
-import { whereTermineDaVerificare } from '../services/termine-scelta.service.js';
+import { STATI_SENZA_SCELTA, whereNuovoNoleggioDaVerificare, whereTermineDaVerificare } from '../services/termine-scelta.service.js';
 
 const router = Router();
 
@@ -305,6 +305,24 @@ router.get('/termini-da-verificare', async (req: AuthenticatedRequest, res: Resp
     res.json({ totale: pratiche.length, ids: pratiche.map(p => p.id) });
   } catch (err) {
     console.error('[termini-da-verificare] Errore:', err);
+    res.status(500).json({ error: 'Errore interno' });
+  }
+});
+
+// GET /api/backoffice/dashboard/nuovo-noleggio-da-verificare — pratiche in
+// cui il cliente ha dichiarato un nuovo noleggio e la firma non e' ancora
+// confermata (Sprint 1E). `senza_scelta`: quelle che il giro non mette in
+// silenzio finche' la verifica e' in corso.
+router.get('/nuovo-noleggio-da-verificare', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const pratiche = await prisma.contratto_EOL.findMany({
+      where: { AND: [whereNuovoNoleggioDaVerificare(), { ambiente: ambienteVista(req) }] },
+      select: { id: true, stato: true, _count: { select: { decisioni: true } } },
+    });
+    const senzaScelta = pratiche.filter(p => STATI_SENZA_SCELTA.includes(p.stato) && p._count.decisioni === 0);
+    res.json({ totale: pratiche.length, senza_scelta: senzaScelta.length, ids: pratiche.map(p => p.id) });
+  } catch (err) {
+    console.error('[nuovo-noleggio-da-verificare] Errore:', err);
     res.status(500).json({ error: 'Errore interno' });
   }
 });

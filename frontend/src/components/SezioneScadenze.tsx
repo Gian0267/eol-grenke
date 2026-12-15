@@ -28,6 +28,10 @@ interface Scadenze {
     calcolato: string | null; deroga: string | null; effettivo: string | null;
     chiusura: string | null; trascorso: boolean;
   };
+  nuovo_noleggio: {
+    dichiarato_il: string | null; firma_confermata_il: string | null;
+    verifica_in_corso: boolean; silenzio_sospeso: boolean;
+  };
   apertura_pagamento: { dal_giorno: string | null; anticipata_il: string | null };
   link: { attuale_fino_a: string | null; finestra_fino_a: string | null; finestra_chiusa: boolean; piu_corto_della_finestra: boolean };
 }
@@ -227,6 +231,12 @@ export default function SezioneScadenze({
         <CalendarClock className="w-4 h-4 text-stone" />
         <h3 className="font-semibold text-graphite">Scadenze e deroghe</h3>
       </div>
+      {s.nuovo_noleggio.silenzio_sospeso && s.nuovo_noleggio.dichiarato_il && (
+        <p className="font-medium text-flex mb-1">
+          Nuovo noleggio dichiarato dal cliente il {new Date(s.nuovo_noleggio.dichiarato_il).toLocaleDateString('it-IT', { timeZone: 'Europe/Rome' })}, verifica in corso:
+          finché la firma non è confermata («Nuovo noleggio firmato») o non si registra una decisione, il giro non mette la pratica in silenzio.
+        </p>
+      )}
       {ts.da_verificare && (
         <p className="font-medium text-amber-900 mb-1">
           Termine per la scelta da verificare: finché non è confermato (o derogato) la pratica non va in silenzio automatico

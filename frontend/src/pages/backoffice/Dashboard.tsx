@@ -104,6 +104,7 @@ export default function Dashboard() {
   const [copiato, setCopiato] = useState(false)
   // Pratiche comunicate con termine di scelta non confermato (Sprint 1A)
   const [terminiDaVerificare, setTerminiDaVerificare] = useState(0)
+  const [nuovoNoleggio, setNuovoNoleggio] = useState<{ totale: number; senza_scelta: number }>({ totale: 0, senza_scelta: 0 })
 
   async function copiaLink() {
     if (!linkOnboarding) return
@@ -171,6 +172,11 @@ export default function Dashboard() {
         fetch('/api/backoffice/dashboard/termini-da-verificare', opts)
           .then(r => (r.ok ? r.json() : null))
           .then(d => setTerminiDaVerificare(d?.totale ?? 0))
+          .catch(() => {})
+
+        fetch('/api/backoffice/dashboard/nuovo-noleggio-da-verificare', opts)
+          .then(r => (r.ok ? r.json() : null))
+          .then(d => setNuovoNoleggio({ totale: d?.totale ?? 0, senza_scelta: d?.senza_scelta ?? 0 }))
           .catch(() => {})
 
         fetch('/api/backoffice/link-onboarding', opts)
@@ -244,6 +250,27 @@ export default function Dashboard() {
               <p className="text-sm text-amber-900">
                 <strong>{terminiDaVerificare} {terminiDaVerificare === 1 ? 'pratica' : 'pratiche'}</strong> con il termine
                 per la scelta da verificare: niente silenzio automatico né solleciti finché non è confermato.
+              </p>
+            </div>
+          </Link>
+        </section>
+      )}
+
+      {/* Nuovo noleggio dichiarato dal cliente, firma da verificare (Sprint 1E):
+          finche' resta cosi' il giro non mette in silenzio le pratiche senza scelta. */}
+      {nuovoNoleggio.totale > 0 && (
+        <section>
+          <Link
+            to="/backoffice/pratiche?nuovo_noleggio_da_verificare=true"
+            className="block rounded-xl border border-flex/30 bg-card p-4 hover:bg-paper transition-colors"
+          >
+            <div className="flex items-center gap-3">
+              <AlertTriangle className="w-5 h-5 text-flex shrink-0" />
+              <p className="text-sm text-graphite">
+                <strong>{nuovoNoleggio.totale} {nuovoNoleggio.totale === 1 ? 'pratica' : 'pratiche'}</strong> con un nuovo
+                noleggio dichiarato e la firma da verificare
+                {nuovoNoleggio.senza_scelta > 0 && <>: per {nuovoNoleggio.senza_scelta} senza scelta il silenzio automatico è sospeso</>}.
+                Si chiude confermando la firma o registrando una decisione.
               </p>
             </div>
           </Link>

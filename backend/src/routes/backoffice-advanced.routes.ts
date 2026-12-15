@@ -11,7 +11,7 @@ import * as configService from '../services/config.service.js';
 import { calcolaValoreGiftCard } from '../services/pricing.service.js';
 import { prisma } from '../lib/db.js';
 import { TIPI_CON_TERMINE } from '../lib/termine-scelta.js';
-import { terminePerBackoffice, whereTermineDaVerificare } from '../services/termine-scelta.service.js';
+import { terminePerBackoffice, whereNuovoNoleggioDaVerificare, whereTermineDaVerificare } from '../services/termine-scelta.service.js';
 import {
   ModificaRifiutata, RUOLI_SCADENZE, anteprimaModifica, applicaModifica, leggiMotivazione, leggiRichiesta,
   scadenzeCorrenti, storiaScadenze,
@@ -116,13 +116,15 @@ router.get('/pratiche-avanzate/ids', async (req: AuthenticatedRequest, res: Resp
     const {
       stato, agente_id, data_scadenza_from, data_scadenza_to,
       origine, agenzia, cliente, contratto_grenke, decisione, rischio_silenzio, da_incassare,
-      termine_da_verificare,
+      termine_da_verificare, nuovo_noleggio_da_verificare,
     } = req.query as Record<string, string>;
 
     const where: any = { stato: { not: 'FLEX_ATTIVO' }, ambiente: ambienteVista(req) };
     if (stato) where.stato = stato;
     if (da_incassare === 'true') where.stato = { in: STATI_DA_INCASSARE };
     if (termine_da_verificare === 'true') where.AND = [whereTermineDaVerificare()];
+    // Nuovo noleggio dichiarato e firma da verificare (Sprint 1E)
+    if (nuovo_noleggio_da_verificare === 'true') where.AND = [...(where.AND ?? []), whereNuovoNoleggioDaVerificare()];
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su
@@ -163,7 +165,7 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
       sortBy = 'updated_at', sortOrder = 'desc',
       stato, agente_id, data_scadenza_from, data_scadenza_to,
       origine, agenzia, cliente, contratto_grenke, decisione, rischio_silenzio, da_incassare,
-      termine_da_verificare,
+      termine_da_verificare, nuovo_noleggio_da_verificare,
     } = req.query as Record<string, string>;
 
     const skip = (Number(page) - 1) * Number(pageSize);
@@ -176,6 +178,8 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
     // Termine della scelta da verificare (Sprint 1A): pratiche che lo
     // scheduler non mette in silenzio finche' il giorno non e' confermato.
     if (termine_da_verificare === 'true') where.AND = [whereTermineDaVerificare()];
+    // Nuovo noleggio dichiarato e firma da verificare (Sprint 1E)
+    if (nuovo_noleggio_da_verificare === 'true') where.AND = [...(where.AND ?? []), whereNuovoNoleggioDaVerificare()];
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su
@@ -253,12 +257,14 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
 // GET /api/backoffice/pratiche-avanzate/export-csv
 router.get('/pratiche-avanzate/export-csv', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { stato, agente_id, data_scadenza_from, data_scadenza_to, origine, agenzia, cliente, contratto_grenke, da_incassare, termine_da_verificare } = req.query as Record<string, string>;
+    const { stato, agente_id, data_scadenza_from, data_scadenza_to, origine, agenzia, cliente, contratto_grenke, da_incassare, termine_da_verificare, nuovo_noleggio_da_verificare } = req.query as Record<string, string>;
 
     const where: any = { stato: { not: 'FLEX_ATTIVO' }, ambiente: ambienteVista(req) };
     if (stato) where.stato = stato;
     if (da_incassare === 'true') where.stato = { in: STATI_DA_INCASSARE };
     if (termine_da_verificare === 'true') where.AND = [whereTermineDaVerificare()];
+    // Nuovo noleggio dichiarato e firma da verificare (Sprint 1E)
+    if (nuovo_noleggio_da_verificare === 'true') where.AND = [...(where.AND ?? []), whereNuovoNoleggioDaVerificare()];
     if (agente_id) where.agente_assegnato_id = agente_id;
     if (origine) where.origine = origine;
     // L'agenzia sulla pratica e' testo libero dell'export NSM: si filtra su

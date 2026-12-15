@@ -36,7 +36,9 @@ import {
 import * as configService from './config.service.js';
 import { registraEventoInTransazione, type AzioneAudit } from './audit.service.js';
 import { chiusuraLimiteSconto, dataLimiteScontoPratica } from './pricing.service.js';
-import { STATO_SILENZIO, terminePagamentoPratica, ultimoGiornoPagamentoCalcolato } from './termine-scelta.service.js';
+import {
+  nuovoNoleggioInVerifica, STATI_SENZA_SCELTA, STATO_SILENZIO, terminePagamentoPratica, ultimoGiornoPagamentoCalcolato,
+} from './termine-scelta.service.js';
 import {
   leggiRegoleGiro, pianificaPagamenti, pianificaPraticheSenzaScelta, scadenzaLinkSecondi, tokenSalvatoRiusabile,
   type Db, type FiltroPiano,
@@ -141,6 +143,8 @@ const selezioneScadenze = {
   deroga_limite_sconto_giorno: true,
   token_accesso_cliente: true,
   pagamento_anticipato_il: true,
+  nuovo_noleggio_richiesto_il: true,
+  nuovo_noleggio_spedito_il: true,
   decisioni: { select: { opzione_scelta: true } },
   pagamenti: { where: { stato: { in: ['COMPLETATO', 'DICHIARATO'] } }, select: { stato: true, metodo: true } },
   _count: { select: { comunicazioni: { where: { tipo: { in: TIPI_CON_TERMINE }, esito_invio: 'INVIATO' } } } },
@@ -170,6 +174,8 @@ export function improntaPratica(p: PraticaScadenze): string {
     p.stato, p.data_scadenza?.toISOString() ?? null, p.termine_scelta_giorno, p.termine_scelta_fonte,
     p.deroga_termine_scelta_giorno, p.deroga_termine_pagamento_giorno, p.deroga_limite_sconto_giorno,
     expTokenSalvato(p.token_accesso_cliente)?.toISOString() ?? null, p.decisioni.length, p.pagamenti.length,
+    // Sprint 1E: la dichiarazione cambia cio' che il giro farebbe
+    p.nuovo_noleggio_richiesto_il?.toISOString() ?? null, p.nuovo_noleggio_spedito_il?.toISOString() ?? null,
   ];
   return crypto.createHash('sha256').update(JSON.stringify(campi)).digest('hex').slice(0, 16);
 }
@@ -234,6 +240,15 @@ export interface ScadenzeEffettive {
     /** Il link salvato non arriva alla fine della finestra effettiva. */
     piu_corto_della_finestra: boolean;
   };
+  /** Sprint 1E: dichiarazione del cliente e conferma della firma. */
+  nuovo_noleggio: {
+    dichiarato_il: string | null;
+    firma_confermata_il: string | null;
+    /** Dichiarato e firma non confermata. */
+    verifica_in_corso: boolean;
+    /** Verifica in corso su una pratica ancora senza scelta: il giro non la mette in silenzio. */
+    silenzio_sospeso: boolean;
+  };
 }
 
 function giornoUtc(d: Date | null): string | null {
@@ -290,6 +305,12 @@ export async function scadenzeEffettive(p: PraticaScadenze, ora: Date): Promise<
       finestra_chiusa: !finestra || finestra.getTime() <= ora.getTime(),
       piu_corto_della_finestra: !!finestra && finestra.getTime() > ora.getTime()
         && (!attuale || attuale.getTime() < finestra.getTime()),
+    },
+    nuovo_noleggio: {
+      dichiarato_il: p.nuovo_noleggio_richiesto_il?.toISOString() ?? null,
+      firma_confermata_il: p.nuovo_noleggio_spedito_il?.toISOString() ?? null,
+      verifica_in_corso: nuovoNoleggioInVerifica(p),
+      silenzio_sospeso: nuovoNoleggioInVerifica(p) && STATI_SENZA_SCELTA.includes(p.stato) && p.decisioni.length === 0,
     },
   };
 }
@@ -462,6 +483,9 @@ function effettiEAvvisi(p: PraticaScadenze, r: RichiestaModifica, prima: Scadenz
   }
   if (voce === 'TERMINE_SCELTA' || voce === 'TERMINE_SCELTA_COMUNICATO') {
     if (p.stato === STATO_SILENZIO) avvisi.push('La pratica e\' in silenzio: la modifica non la riapre, e la scelta online resta bloccata.');
+    if (prima.nuovo_noleggio.silenzio_sospeso) {
+      avvisi.push('Nuovo noleggio dichiarato, verifica in corso: finche\' la firma non e\' confermata (o non si registra una decisione) il giro non mette la pratica in silenzio, con qualunque termine.');
+    }
     if (scelta.length > 0) avvisi.push(`Scelta gia' registrata (${scelta.join(', ')}): la modifica non la cambia.`);
     if (voce === 'TERMINE_SCELTA_COMUNICATO' && prima.termine_scelta.deroga) {
       avvisi.push(`C'e' una deroga al ${g(prima.termine_scelta.deroga)}: continua a valere lei, il giorno comunicato resta come storia.`);
