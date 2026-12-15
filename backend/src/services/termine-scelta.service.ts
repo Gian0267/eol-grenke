@@ -29,19 +29,43 @@ export async function giorniTerminePagamento(): Promise<number> {
   return getNumero('timeline.termine_accredito_bonifico', 21);
 }
 
-/** La scadenza di un link cliente emesso adesso, con il termine di pagamento in vigore. */
-export async function scadenzaLinkPratica(dataScadenza: Date, termine: TermineScelta | null): Promise<Date> {
-  return scadenzaLinkCliente(dataScadenza, termine, await giorniTerminePagamento());
+/**
+ * La scadenza di un link cliente emesso adesso, con il termine di pagamento in
+ * vigore. `derogaPagamento` e' obbligatorio anche quando e' null: chi emette
+ * un link deve dire se la pratica ha una deroga al termine di pagamento.
+ */
+export async function scadenzaLinkPratica(
+  dataScadenza: Date,
+  termine: TermineScelta | null,
+  derogaPagamento: string | null,
+): Promise<Date> {
+  return scadenzaLinkCliente(dataScadenza, termine, await giorniTerminePagamento(), derogaPagamento);
+}
+
+/** I campi da cui si ricava il termine per pagare. */
+export interface CampiPagamento {
+  data_scadenza: Date | null;
+  deroga_termine_pagamento_giorno: string | null;
+}
+
+/** L'ultimo giorno per pagare calcolato dalla regola, senza deroghe. null senza scadenza. */
+export async function ultimoGiornoPagamentoCalcolato(dataScadenza: Date | null): Promise<string | null> {
+  if (!dataScadenza) return null;
+  return ultimoGiornoPagamento(new Date(dataScadenza), await giorniTerminePagamento());
 }
 
 /**
  * Il termine per pagare (Sprint 1B): ultimo giorno = scadenza meno
- * timeline.termine_accredito_bonifico, valido fino a fine giornata ora di Roma.
+ * timeline.termine_accredito_bonifico, valido fino a fine giornata ora di Roma;
+ * con una deroga del backoffice (Sprint 1D) vale il giorno della deroga.
  * E' lo stesso giorno scritto nella mail di invito ("Termine per il
- * pagamento") e lo stesso a cui arriva il link (scadenzaLinkPratica).
+ * pagamento"), quello a cui arriva il link (scadenzaLinkPratica) e quello oltre
+ * il quale l'area cliente non apre piu' un pagamento online.
+ * null solo senza scadenza e senza deroga.
  */
-export async function terminePagamentoPratica(dataScadenza: Date): Promise<TermineScelta> {
-  return termineDaGiornoComunicato(ultimoGiornoPagamento(dataScadenza, await giorniTerminePagamento()));
+export async function terminePagamentoPratica(p: CampiPagamento): Promise<TermineScelta | null> {
+  const giorno = p.deroga_termine_pagamento_giorno || await ultimoGiornoPagamentoCalcolato(p.data_scadenza);
+  return giorno ? termineDaGiornoComunicato(giorno) : null;
 }
 
 export const STATO_SILENZIO = 'SILENZIO_PERDITA_DEFINITIVA';
@@ -62,6 +86,7 @@ interface PraticaPerTermine {
   stato: string;
   termine_scelta_giorno: string | null;
   termine_scelta_fonte: string | null;
+  deroga_termine_scelta_giorno: string | null;
   decisioni: { opzione_scelta: string }[];
   richieste_contatto: { created_at: Date }[];
 }
@@ -71,6 +96,7 @@ const selezionePerTermine = {
   stato: true,
   termine_scelta_giorno: true,
   termine_scelta_fonte: true,
+  deroga_termine_scelta_giorno: true,
   decisioni: { select: { opzione_scelta: true } },
   // "Contattatemi prima di pagare" nel flusso di riacquisto: la scelta di
   // acquistare c'e' gia', manca solo la telefonata.
@@ -185,8 +211,13 @@ export async function registraSceltaEntroTermine<T>(
  * Marca il silenzio solo se la pratica e' ancora senza scelta, in un'unica
  * istruzione condizionata. Restituisce false se nel frattempo e' arrivata una
  * scelta (o la pratica e' cambiata): in quel caso non si fa nient'altro.
+ *
+ * `giornoTermine` e' il termine su cui il giro ha deciso. Se nel frattempo il
+ * backoffice ha impostato o tolto una deroga (Sprint 1D) e il termine che vale
+ * e' cambiato, l'UPDATE non trova la riga: il salvataggio della deroga blocca
+ * la riga, e l'UPDATE rivaluta la condizione sulla versione aggiornata.
  */
-export async function marcaSilenzioSeAncoraSenzaScelta(contrattoId: string): Promise<boolean> {
+export async function marcaSilenzioSeAncoraSenzaScelta(contrattoId: string, giornoTermine: string): Promise<boolean> {
   // Una sola istruzione SQL, scritta a mano: tutte le condizioni stanno nel
   // WHERE dello stesso UPDATE. Se una scelta tiene il lucchetto sulla riga,
   // l'UPDATE la aspetta e poi rivaluta lo stato sulla versione aggiornata.
@@ -195,6 +226,7 @@ export async function marcaSilenzioSeAncoraSenzaScelta(contrattoId: string): Pro
        SET "stato" = ${STATO_SILENZIO}, "updated_at" = NOW()
      WHERE c."id" = ${contrattoId}
        AND c."stato" IN ('COMUNICAZIONE_INVIATA', 'IN_ATTESA_DECISIONE')
+       AND COALESCE(c."deroga_termine_scelta_giorno", c."termine_scelta_giorno") = ${giornoTermine}
        AND NOT EXISTS (SELECT 1 FROM "Decisione_Cliente" d WHERE d."contratto_eol_id" = c."id")
        AND NOT EXISTS (
          SELECT 1 FROM "Richiesta_Contatto" r
@@ -213,6 +245,8 @@ export function whereTermineDaVerificare(): Prisma.Contratto_EOLWhereInput {
   return {
     stato: { in: STATI_SENZA_SCELTA },
     decisioni: { none: {} },
+    // Con una deroga il termine che vale e' deciso: niente da verificare.
+    deroga_termine_scelta_giorno: null,
     OR: [
       { termine_scelta_fonte: FONTE_TERMINE.DA_VERIFICARE },
       { termine_scelta_fonte: null },
@@ -230,13 +264,17 @@ export function terminePerBackoffice(
     termine_scelta_fonte: string | null;
     termine_scelta_nota: string | null;
     termine_scelta_fissato_il: Date | null;
+    deroga_termine_scelta_giorno: string | null;
   },
   comunicata: boolean,
   ora: Date,
 ) {
   const termine = termineDellaPratica(p);
   return {
-    giorno: p.termine_scelta_giorno,
+    // Il giorno che vale (deroga o comunicato); il comunicato resta a parte.
+    giorno: termine?.ultimoGiorno ?? p.termine_scelta_giorno,
+    giorno_comunicato: p.termine_scelta_giorno,
+    deroga: p.deroga_termine_scelta_giorno,
     fonte: p.termine_scelta_fonte,
     nota: p.termine_scelta_nota,
     fissato_il: p.termine_scelta_fissato_il?.toISOString() ?? null,
@@ -298,7 +336,7 @@ export async function ricostruisciTerminiStorici(opts: {
     },
     select: {
       id: true, contratto_nsm_id: true, ambiente: true, stato: true, data_scadenza: true,
-      token_accesso_cliente: true,
+      token_accesso_cliente: true, deroga_termine_scelta_giorno: true, deroga_termine_pagamento_giorno: true,
       comunicazioni: {
         where: { tipo: { in: TIPI_CON_TERMINE } },
         select: { id: true, tipo: true, canale: true, esito_invio: true, data_invio: true, corpo_html: true },
@@ -316,12 +354,17 @@ export async function ricostruisciTerminiStorici(opts: {
     if (esito.fonte === FONTE_TERMINE.STORICA) report.storiche++; else report.da_verificare++;
 
     const termine = esito.fonte === FONTE_TERMINE.STORICA && esito.giorno
-      ? termineDellaPratica({ termine_scelta_giorno: esito.giorno, termine_scelta_fonte: esito.fonte })
+      ? termineDellaPratica({
+        termine_scelta_giorno: esito.giorno, termine_scelta_fonte: esito.fonte,
+        deroga_termine_scelta_giorno: p.deroga_termine_scelta_giorno,
+      })
       : null;
     const decodificato = p.token_accesso_cliente ? jwt.decode(p.token_accesso_cliente) : null;
     const expLink = decodificato && typeof decodificato === 'object' && typeof decodificato.exp === 'number'
       ? new Date(decodificato.exp * 1000) : null;
-    const serve = termine && p.data_scadenza ? scadenzaLinkCliente(p.data_scadenza, termine, giorniPagamento) : null;
+    const serve = termine && p.data_scadenza
+      ? scadenzaLinkCliente(p.data_scadenza, termine, giorniPagamento, p.deroga_termine_pagamento_giorno)
+      : null;
 
     report.righe.push({
       id: p.id,

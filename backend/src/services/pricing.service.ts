@@ -107,6 +107,24 @@ export function dataLimiteSconto(scadenza: Date, giorniMinimi = 30): Date {
   return new Date(sc.getTime() - giorniMinimi * 86400000);
 }
 
+/**
+ * La data limite dello sconto per QUESTA pratica: la deroga del backoffice
+ * (Sprint 1D) se c'e', altrimenti la regola di dataLimiteSconto. Stessa
+ * rappresentazione della regola (mezzanotte UTC del giorno), cosi' ogni
+ * confronto gia' scritto si comporta allo stesso modo con l'una e con l'altra.
+ */
+export async function dataLimiteScontoPratica(c: {
+  data_scadenza?: Date | null;
+  deroga_limite_sconto_giorno?: string | null;
+}): Promise<Date | null> {
+  if (c.deroga_limite_sconto_giorno && /^\d{4}-\d{2}-\d{2}$/.test(c.deroga_limite_sconto_giorno)) {
+    return new Date(`${c.deroga_limite_sconto_giorno}T00:00:00.000Z`);
+  }
+  return c.data_scadenza
+    ? dataLimiteSconto(new Date(c.data_scadenza), await configService.getNumero('sconto_nuovo_noleggio.giorni_minimi', 30))
+    : null;
+}
+
 export interface PrezzoRiacquisto {
   listino: number;
   sconto_percentuale: number;
@@ -125,6 +143,7 @@ type ContrattoPerPrezzo = {
   pricing_riacquisto_pieno?: unknown;
   beni_esclusi_json?: string | null;
   data_scadenza?: Date | null;
+  deroga_limite_sconto_giorno?: string | null;
   nuovo_noleggio_spedito_il?: Date | null;
   sconto_riscatto_percentuale?: unknown;
 };
@@ -147,9 +166,7 @@ export async function prezzoRiacquisto(c: ContrattoPerPrezzo): Promise<PrezzoRia
   const listino = round2(Number(c.pricing_riacquisto));
   const costoGrenke = round2(Number(c.pricing_grenke));
   const prezzoConcordato = Boolean(c.beni_esclusi_json) || c.pricing_riacquisto_pieno != null;
-  const dataLimite = c.data_scadenza
-    ? dataLimiteSconto(new Date(c.data_scadenza), await configService.getNumero('sconto_nuovo_noleggio.giorni_minimi', 30))
-    : null;
+  const dataLimite = await dataLimiteScontoPratica(c);
 
   const nessunoSconto: PrezzoRiacquisto = {
     listino,

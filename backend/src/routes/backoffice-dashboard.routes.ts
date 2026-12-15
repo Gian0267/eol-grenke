@@ -106,8 +106,7 @@ router.get('/sconto-nuovo-noleggio', async (req: AuthenticatedRequest, res: Resp
       return;
     }
 
-    const { dataLimiteSconto } = await import('../services/pricing.service.js');
-    const giorniMinimi = await configService.getNumero('sconto_nuovo_noleggio.giorni_minimi', 30);
+    const { dataLimiteScontoPratica } = await import('../services/pricing.service.js');
     const percentuale = await configService.getNumero('sconto_nuovo_noleggio.percentuale', 15);
 
     const pratiche = await prisma.contratto_EOL.findMany({
@@ -118,7 +117,7 @@ router.get('/sconto-nuovo-noleggio', async (req: AuthenticatedRequest, res: Resp
       },
       select: {
         data_scadenza: true, nuovo_noleggio_spedito_il: true,
-        nuovo_noleggio_richiesto_il: true,
+        nuovo_noleggio_richiesto_il: true, deroga_limite_sconto_giorno: true,
         beni_esclusi_json: true, pricing_riacquisto_pieno: true,
       },
     });
@@ -133,7 +132,8 @@ router.get('/sconto-nuovo-noleggio', async (req: AuthenticatedRequest, res: Resp
       // contarla fra quelle a cui manca la conferma.
       if (p.beni_esclusi_json || p.pricing_riacquisto_pieno != null) continue;
 
-      const limite = dataLimiteSconto(new Date(p.data_scadenza!), giorniMinimi);
+      // Deroga del backoffice compresa (Sprint 1D)
+      const limite = (await dataLimiteScontoPratica(p))!;
       const giorni = Math.ceil((limite.getTime() - oggi.getTime()) / 86400000);
       if (giorni < 0) continue;
       ancoraInTempo++;

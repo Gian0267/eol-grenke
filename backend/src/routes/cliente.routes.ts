@@ -30,6 +30,7 @@ import { prisma } from '../lib/db.js';
 import { parseBeni, formatBene, formatBeniLista, beniInclusi, beniEsclusi, isRiacquistoParziale } from '../lib/beni.js';
 import { termineRaggiunto } from '../lib/scadenze-eol.js';
 import { termineDellaPratica, FONTE_TERMINE } from '../lib/termine-scelta.js';
+import { terminePagamentoPratica } from '../services/termine-scelta.service.js';
 import {
   richiediTermineAperto,
   registraSceltaEntroTermine,
@@ -876,7 +877,12 @@ router.post(
       // Pagamento subito o alla data prevista (T-26, o prima se il backoffice
       // ha gia' mandato la richiesta)
       const finestra = await finestraPagamentoAperta(contratto);
-      if (finestra.aperta) {
+      const terminePagamento = await terminePagamentoCliente(contratto);
+      if (finestra.aperta && terminePagamento.scaduto) {
+        // Scelta ancora ammessa (deroga al termine di scelta) ma il termine per
+        // pagare e' trascorso: la decisione resta, il pagamento online no.
+        res.json({ success: true, decisione_id: decisione.id, pagamento_scaduto: true, termine_pagamento: terminePagamento });
+      } else if (finestra.aperta) {
         res.json({ success: true, decisione_id: decisione.id, pagamento_immediato: true });
       } else {
         res.json({
@@ -914,6 +920,19 @@ async function finestraPagamentoAperta(contratto: { data_scadenza: Date | null; 
 }
 
 /**
+ * Il termine per pagare della pratica (deroga del backoffice compresa) e se
+ * e' gia' trascorso. Prima dello Sprint 1D lo chiudeva solo la scadenza del
+ * link; ora una deroga che lo anticipa o lo proroga vale anche qui.
+ */
+async function terminePagamentoCliente(contratto: { data_scadenza: Date | null; deroga_termine_pagamento_giorno: string | null }) {
+  const termine = await terminePagamentoPratica(contratto);
+  return {
+    ultimo_giorno: termine?.ultimoGiorno ?? null,
+    scaduto: termine ? termineRaggiunto(termine, new Date()) : false,
+  };
+}
+
+/**
  * Si puo' aprire un nuovo checkout online per questa pratica?
  *
  * E' l'unico posto che lo decide: la guardia di scegli-metodo la applica prima
@@ -945,6 +964,14 @@ async function verificaAperturaCheckout(
     || !(await finestraPagamentoAperta(contratto)).aperta
   ) {
     return { ok: false, status: 409, errore: 'Il pagamento online non è disponibile per questa pratica' };
+  }
+  const termine = await terminePagamentoCliente(contratto);
+  if (termine.scaduto) {
+    return {
+      ok: false,
+      status: 409,
+      errore: `Il termine per il pagamento era il ${termine.ultimo_giorno!.split('-').reverse().join('/')}. Per assistenza contatta Noleggio Su Misura allo 011 4557949.`,
+    };
   }
 
   return { ok: true, contrattoId: contratto.id };
@@ -991,11 +1018,19 @@ router.get(
       }
 
       const finestra = await finestraPagamentoAperta(contratto);
-      if (finestra.aperta) {
+      const terminePagamento = await terminePagamentoCliente(contratto);
+      if (finestra.aperta && terminePagamento.scaduto) {
+        res.json({
+          stato: 'TERMINE_PAGAMENTO_SCADUTO',
+          decisione_id: decisioneRiacquisto.id,
+          termine_pagamento: terminePagamento,
+        });
+      } else if (finestra.aperta) {
         res.json({
           stato: 'PAGAMENTO_DISPONIBILE',
           decisione_id: decisioneRiacquisto.id,
           carta_disponibile: (await verificaAperturaCheckout(contratto.id, 'STRIPE')).ok,
+          termine_pagamento: terminePagamento,
         });
       } else {
         res.json({

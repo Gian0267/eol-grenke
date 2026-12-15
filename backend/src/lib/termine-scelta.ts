@@ -35,19 +35,39 @@ export type FonteTermine = (typeof FONTE_TERMINE)[keyof typeof FONTE_TERMINE];
 export interface CampiTermine {
   termine_scelta_giorno: string | null;
   termine_scelta_fonte: string | null;
+  /**
+   * Deroga del backoffice (Sprint 1D). Obbligatorio nel tipo, anche quando e'
+   * null: chi legge il termine con una select ristretta deve includerlo, o
+   * il compilatore lo ferma, invece di ignorare la deroga in silenzio.
+   */
+  deroga_termine_scelta_giorno: string | null;
 }
 
 /** Tipi di comunicazione che riportano al cliente il termine della scelta. */
 export const TIPI_CON_TERMINE = ['COMUNICAZIONE_INIZIALE', 'SOLLECITO_1', 'SOLLECITO_2', 'SOLLECITO_3', 'SOLLECITO_4'];
 
 /**
- * Il termine valido della pratica, o null se manca o e' da verificare.
+ * Il termine che vale per la pratica: la deroga del backoffice se c'e',
+ * altrimenti il giorno comunicato. null se manca o e' da verificare.
  *
  * null non vuol dire "scaduto": vuol dire che non si sa, e chi lo riceve deve
  * comportarsi di conseguenza (lo scheduler non marca il silenzio, l'area
  * cliente non mostra una data, i reinvii si fermano).
+ *
+ * La deroga vale anche su una pratica il cui giorno comunicato e' da
+ * verificare: chi la imposta ha deciso il giorno, ed e' quello che conta.
  */
 export function termineDellaPratica(p: CampiTermine): TermineScelta | null {
+  if (p.deroga_termine_scelta_giorno) {
+    try {
+      return termineDaGiornoComunicato(p.deroga_termine_scelta_giorno);
+    } catch { /* non salvabile dalle rotte; per prudenza vale il comunicato */ }
+  }
+  return termineComunicato(p);
+}
+
+/** Il termine comunicato al cliente, senza deroghe. null se manca o e' da verificare. */
+export function termineComunicato(p: Pick<CampiTermine, 'termine_scelta_giorno' | 'termine_scelta_fonte'>): TermineScelta | null {
   if (!p.termine_scelta_giorno || !p.termine_scelta_fonte) return null;
   if (p.termine_scelta_fonte === FONTE_TERMINE.DA_VERIFICARE) return null;
   try {
@@ -95,12 +115,15 @@ export function scadenzaLinkCliente(
   dataScadenza: Date,
   termine: TermineScelta | null,
   giorniPagamento?: number,
+  /** Deroga al termine di pagamento (Sprint 1D): sostituisce il giorno calcolato. */
+  derogaPagamento?: string | null,
 ): Date {
   const offset = offsetLinkGiorni();
   const giorni = giorniPagamento !== undefined && Number.isSafeInteger(giorniPagamento) && giorniPagamento >= 0
     ? Math.min(offset, giorniPagamento)
     : offset;
-  const perPagamento = termineDaGiornoComunicato(ultimoGiornoPagamento(dataScadenza, giorni)).chiusuraEsclusiva;
+  const giornoPagamento = derogaPagamento || ultimoGiornoPagamento(dataScadenza, giorni);
+  const perPagamento = termineDaGiornoComunicato(giornoPagamento).chiusuraEsclusiva;
   if (termine && termine.chiusuraEsclusiva.getTime() > perPagamento.getTime()) {
     return termine.chiusuraEsclusiva;
   }
@@ -140,6 +163,25 @@ export function giorniTermineNelTesto(html: string | null | undefined): string[]
       termineDaGiornoComunicato(giorno); // scarta date impossibili
       trovati.add(giorno);
     } catch { /* data non valida: non e' un'evidenza */ }
+  }
+  return [...trovati].sort();
+}
+
+const RE_TERMINE_PAGAMENTO = /termine\s+per\s+il\s+pagamento\s*:?\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/gi;
+
+/**
+ * I giorni (AAAA-MM-GG) che un invito o promemoria di pagamento presenta come
+ * "Termine per il pagamento". Vuoto se il testo non ne riporta uno leggibile.
+ */
+export function giorniTerminePagamentoNelTesto(html: string | null | undefined): string[] {
+  if (!html) return [];
+  const trovati = new Set<string>();
+  for (const m of testoDaHtml(html).matchAll(RE_TERMINE_PAGAMENTO)) {
+    const giorno = `${m[3]}-${m[2]!.padStart(2, '0')}-${m[1]!.padStart(2, '0')}`;
+    try {
+      termineDaGiornoComunicato(giorno);
+      trovati.add(giorno);
+    } catch { /* data non valida */ }
   }
   return [...trovati].sort();
 }

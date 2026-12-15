@@ -277,7 +277,8 @@ export async function confirmCombinedImport(
 
     // Token di accesso area cliente. Provvisorio: il termine della scelta non
     // esiste ancora, si fissa al primo invio, che conia il link definitivo.
-    const exp = Math.floor((await scadenzaLinkPratica(grenkeRow.data_scadenza, null)).getTime() / 1000);
+    // Pratica nuova: nessun termine fissato e nessuna deroga
+    const exp = Math.floor((await scadenzaLinkPratica(grenkeRow.data_scadenza, null, null)).getTime() / 1000);
     const token = jwt.sign({ contratto_eol_id: contratto.id, cliente_id: cliente.id, exp }, JWT_SECRET);
     await prisma.contratto_EOL.update({
       where: { id: contratto.id },

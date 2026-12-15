@@ -11,9 +11,9 @@ import { prisma } from '../lib/db.js';
 import { formatBeniLista, formatBeniInclusi, beniEsclusi, formatBene, isRiacquistoParziale } from '../lib/beni.js';
 import { variabiliSconto } from '../lib/sconto-nuovo-noleggio.js';
 import * as configService from './config.service.js';
-import { importiRiacquisto, prezzoRiacquisto, dataLimiteSconto } from './pricing.service.js';
+import { importiRiacquisto, prezzoRiacquisto } from './pricing.service.js';
 import { pagamentoOnlineAttivo as pagamentoOnlineAttivoPer } from './payment.service.js';
-import type { TermineScelta } from '../lib/scadenze-eol.js';
+import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
 import { formatGiornoIt, termineDellaPratica } from '../lib/termine-scelta.js';
 import { marcaSilenzioSeAncoraSenzaScelta, scadenzaLinkPratica, STATI_SENZA_SCELTA, STATO_SILENZIO, terminePagamentoPratica } from './termine-scelta.service.js';
 import {
@@ -99,13 +99,35 @@ async function sceltaNelFrattempo(contrattoId: string): Promise<string | null> {
   return null;
 }
 
-/** Come sopra per gli inviti al pagamento: stato, bonifico dichiarato, incasso, termine. */
-async function pagamentoNelFrattempo(pratica: { id: string; data_scadenza: Date | null }, oggi: Date): Promise<string | null> {
-  const p = await prisma.contratto_EOL.findUnique({ where: { id: pratica.id }, select: { stato: true } });
+/**
+ * Come sopra per gli inviti al pagamento: stato, bonifico dichiarato, incasso,
+ * termine. Scadenza e deroga al termine di pagamento si rileggono anch'esse:
+ * una rettifica o una deroga salvate dopo il piano valgono gia' qui.
+ */
+async function pagamentoNelFrattempo(pratica: { id: string }, oggi: Date): Promise<string | null> {
+  const p = await prisma.contratto_EOL.findUnique({
+    where: { id: pratica.id },
+    select: { id: true, stato: true, data_scadenza: true, deroga_termine_pagamento_giorno: true },
+  });
   if (!p) return "pratica non piu' presente";
   if (!STATI_RIACQUISTO.includes(p.stato)) return `nel frattempo la pratica e' passata in ${p.stato}`;
-  const motivo = await motivoPerNonInvitare(pratica, oggi, prisma);
+  const motivo = await motivoPerNonInvitare(p, oggi, prisma);
   return motivo ? `nel frattempo: ${motivo}` : null;
+}
+
+/**
+ * Il termine della scelta da scrivere in un sollecito, riletto all'invio: se
+ * nel frattempo il backoffice ha impostato o tolto una deroga (Sprint 1D), il
+ * sollecito riporta il giorno che vale adesso. null = non si manda (termine
+ * diventato incerto o gia' trascorso).
+ */
+async function termineAlMomentoDelSollecito(contrattoId: string, ora: Date): Promise<TermineScelta | null> {
+  const p = await prisma.contratto_EOL.findUnique({
+    where: { id: contrattoId },
+    select: { termine_scelta_giorno: true, termine_scelta_fonte: true, deroga_termine_scelta_giorno: true },
+  });
+  const termine = p ? termineDellaPratica(p) : null;
+  return termine && !termineRaggiunto(termine, ora) ? termine : null;
 }
 
 export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = {}): Promise<SchedulerReport> {
@@ -172,7 +194,16 @@ export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = 
         console.log(`[Scheduler] Skip SOLLECITO ${def.tipo} per ${pratica.contratto_nsm_id}: ${cambiato}`);
         continue;
       }
-      await inviaSollecito(pratica, termine, { tipo: def.tipo, template: def.emailKey, numero: def.numero }, templateSolleciti.get(def.tipo)!);
+      const termineAttuale = await termineAlMomentoDelSollecito(pratica.id, oggi);
+      if (!termineAttuale) {
+        report.solleciti_skippati++;
+        console.log(`[Scheduler] Skip SOLLECITO ${def.tipo} per ${pratica.contratto_nsm_id}: nel frattempo il termine della scelta e' cambiato e non e' piu' aperto`);
+        continue;
+      }
+      if (termineAttuale.ultimoGiorno !== termine.ultimoGiorno) {
+        console.log(`[Scheduler] SOLLECITO ${def.tipo} per ${pratica.contratto_nsm_id}: termine cambiato nel frattempo (${termine.ultimoGiorno} -> ${termineAttuale.ultimoGiorno}), si comunica quello nuovo`);
+      }
+      await inviaSollecito(pratica, termineAttuale, { tipo: def.tipo, template: def.emailKey, numero: def.numero }, templateSolleciti.get(def.tipo)!);
       report.solleciti_inviati++;
     } catch (err) {
       const msg = `Errore sollecito ${def.tipo} per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
@@ -509,7 +540,7 @@ async function creaEscalation(
 async function marcaSilenzio(pratica: any, termine: TermineScelta): Promise<boolean> {
   // Scrittura condizionata: se nel frattempo e' arrivata una scelta non si
   // marca nulla, e non partono ne' audit ne' avvisi.
-  if (!(await marcaSilenzioSeAncoraSenzaScelta(pratica.id))) return false;
+  if (!(await marcaSilenzioSeAncoraSenzaScelta(pratica.id, termine.ultimoGiorno))) return false;
 
   await registraEvento(pratica.id, 'SISTEMA', 'SCHEDULER', 'SILENZIO_DEFINITO', {
     stato_precedente: pratica.stato,
@@ -619,7 +650,8 @@ async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean 
 
   // Termine per l'accredito (T-21): oltre questa data scatta la proroga Grenke di 6 mesi.
   // Stesso calcolo del controllo prima dell'invio e della validita' del link.
-  const giornoTermine = (await terminePagamentoPratica(new Date(pratica.data_scadenza))).ultimoGiorno;
+  // Con una deroga del backoffice (Sprint 1D) e' il giorno della deroga.
+  const giornoTermine = (await terminePagamentoPratica(pratica))!.ultimoGiorno;
 
   const templateVars = {
     data_termine_bonifico: formatGiornoIt(giornoTermine),
@@ -798,7 +830,9 @@ export async function linkPagamentoPratica(
     };
   }
 
-  const scade = await scadenzaLinkPratica(new Date(pratica.data_scadenza), termineDellaPratica(pratica));
+  const scade = await scadenzaLinkPratica(
+    new Date(pratica.data_scadenza), termineDellaPratica(pratica), pratica.deroga_termine_pagamento_giorno,
+  );
   return {
     ok: true,
     link: `${FRONTEND_URL}/pratica/${token}/riacquisto`,

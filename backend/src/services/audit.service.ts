@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../lib/db.js';
 
 export type AttoreTipo = 'SISTEMA' | 'CLIENTE' | 'BACKOFFICE';
@@ -29,7 +30,12 @@ export type AzioneAudit =
   | 'TERMINE_SCELTA_RICOSTRUITO'
   | 'TERMINE_SCELTA_VERIFICATO'
   // Sprint 1B: invito al pagamento non spedito perche' manca un link valido
-  | 'INVITO_PAGAMENTO_BLOCCATO';
+  | 'INVITO_PAGAMENTO_BLOCCATO'
+  // Sprint 1D: deroghe e rettifiche delle scadenze di una pratica
+  | 'DEROGA_SCADENZA_IMPOSTATA'
+  | 'DEROGA_SCADENZA_REVOCATA'
+  | 'SCADENZA_GRENKE_RETTIFICATA'
+  | 'LINK_CLIENTE_RIEMESSO';
 
 function calcolaHash(
   timestamp: string,
@@ -78,6 +84,42 @@ export async function registraEvento(
   } catch (err) {
     console.error(`[Audit] Errore registrazione evento ${azione} per ${contratto_eol_id}:`, err);
   }
+}
+
+/**
+ * Come registraEvento, ma dentro la transazione di chi chiama e senza
+ * inghiottire gli errori: se l'evento non si scrive, la transazione fallisce e
+ * la modifica che l'evento documenta non viene salvata. Per le azioni che non
+ * devono mai restare senza traccia (Sprint 1D).
+ */
+export async function registraEventoInTransazione(
+  tx: Prisma.TransactionClient,
+  contratto_eol_id: string,
+  attore_tipo: AttoreTipo,
+  attore_id: string,
+  azione: AzioneAudit,
+  dati: Record<string, unknown>,
+): Promise<void> {
+  const lastEvent = await tx.audit_Event.findFirst({
+    where: { contratto_eol_id },
+    orderBy: { timestamp: 'desc' },
+    select: { hash_corrente: true },
+  });
+  const hashPrecedente = lastEvent?.hash_corrente ?? 'GENESIS';
+  const timestamp = new Date().toISOString();
+  const datiJson = JSON.stringify(dati);
+  await tx.audit_Event.create({
+    data: {
+      contratto_eol_id,
+      timestamp: new Date(timestamp),
+      attore_tipo,
+      attore_id,
+      azione,
+      dati_json: datiJson,
+      hash_precedente: hashPrecedente,
+      hash_corrente: calcolaHash(timestamp, attore_id, azione, datiJson, hashPrecedente),
+    },
+  });
 }
 
 export async function verificaCatena(contratto_eol_id: string): Promise<{

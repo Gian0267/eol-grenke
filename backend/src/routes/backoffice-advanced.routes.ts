@@ -10,9 +10,12 @@ import { origineCorrisponde, normalizzaOrigine } from '../lib/origine.js';
 import * as configService from '../services/config.service.js';
 import { calcolaValoreGiftCard } from '../services/pricing.service.js';
 import { prisma } from '../lib/db.js';
-import { FONTE_TERMINE, TIPI_CON_TERMINE, formatGiornoIt } from '../lib/termine-scelta.js';
-import { termineDaGiornoComunicato } from '../lib/scadenze-eol.js';
+import { TIPI_CON_TERMINE } from '../lib/termine-scelta.js';
 import { terminePerBackoffice, whereTermineDaVerificare } from '../services/termine-scelta.service.js';
+import {
+  ModificaRifiutata, RUOLI_SCADENZE, anteprimaModifica, applicaModifica, leggiMotivazione, leggiRichiesta,
+  scadenzeCorrenti, storiaScadenze,
+} from '../services/scadenze-pratica.service.js';
 
 const router = Router();
 
@@ -553,32 +556,75 @@ router.post('/pratiche-dettaglio/:id/modifica-contatti', async (req: Authenticat
   }
 });
 
-// POST /api/backoffice/pratiche-dettaglio/:id/modifica-deadline
-router.post('/pratiche-dettaglio/:id/modifica-deadline', async (req: AuthenticatedRequest, res: Response) => {
+// ─── SCADENZE E DEROGHE (Sprint 1D) ────────────────────────────────────────
+//
+// Una sezione della scheda pratica: le date che valgono per la pratica, la
+// loro storia e cinque azioni distinte (deroga, revoca, rettifica della
+// scadenza Grenke, conferma del termine comunicato, riemissione del link).
+// Ogni azione passa da un'anteprima in sola lettura e si salva con una
+// motivazione; il salvataggio non spedisce nulla. La vecchia rotta
+// "modifica-deadline" (scadenza cambiata da qualunque ruolo, senza anteprima
+// e senza il valore precedente nell'audit) e' sostituita da RETTIFICA_SCADENZA.
+
+function operatoreScadenze(req: AuthenticatedRequest, res: Response): { id: string; ruolo: string } | null {
+  const ruolo = (req.user as any)?.ruolo;
+  if (!RUOLI_SCADENZE.includes(ruolo)) {
+    res.status(403).json({ error: 'Operazione riservata a Backoffice interno e Admin' });
+    return null;
+  }
+  return { id: (req.user as any)?.id || 'system', ruolo };
+}
+
+function rispondiErroreScadenze(res: Response, err: unknown, dove: string): void {
+  if (err instanceof ModificaRifiutata) {
+    res.status(err.status).json({ error: err.message });
+    return;
+  }
+  console.error(`[${dove}] Errore:`, err);
+  res.status(500).json({ error: 'Errore interno' });
+}
+
+// GET — le date effettive e la loro storia (lettura per tutti i ruoli del backoffice)
+router.get('/pratiche-dettaglio/:id/scadenze', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const { nuova_data, motivazione } = req.body as { nuova_data: string; motivazione: string };
-    if (!nuova_data || !motivazione) {
-      res.status(400).json({ error: 'nuova_data e motivazione obbligatori' });
+    const id = req.params.id as string;
+    res.json({
+      scadenze: await scadenzeCorrenti(id),
+      storia: await storiaScadenze(id),
+      puo_modificare: RUOLI_SCADENZE.includes((req.user as any)?.ruolo),
+    });
+  } catch (err) {
+    rispondiErroreScadenze(res, err, 'scadenze');
+  }
+});
+
+// POST — anteprima degli effetti, senza scrivere nulla
+router.post('/pratiche-dettaglio/:id/scadenze/anteprima', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    if (!operatoreScadenze(req, res)) return;
+    const richiesta = leggiRichiesta(req.body);
+    res.json(await anteprimaModifica(req.params.id as string, richiesta));
+  } catch (err) {
+    rispondiErroreScadenze(res, err, 'scadenze/anteprima');
+  }
+});
+
+// POST — salva una modifica vista in anteprima (serve l'impronta dell'anteprima)
+router.post('/pratiche-dettaglio/:id/scadenze/applica', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const operatore = operatoreScadenze(req, res);
+    if (!operatore) return;
+    const richiesta = leggiRichiesta(req.body);
+    const motivazione = leggiMotivazione((req.body ?? {}).motivazione);
+    const impronta = (req.body ?? {}).impronta;
+    if (typeof impronta !== 'string' || !impronta) {
+      res.status(400).json({ error: 'Manca l\'impronta dell\'anteprima: guarda l\'anteprima prima di salvare' });
       return;
     }
-
-    await prisma.contratto_EOL.update({
-      where: { id: req.params.id as string },
-      data: { data_scadenza: new Date(nuova_data) },
-    });
-
-    await registraEvento(
-      req.params.id as string,
-      'BACKOFFICE',
-      (req.user as any)?.id || 'system',
-      'MODIFICA_BACKOFFICE',
-      { sotto_azione: 'MODIFICA_DEADLINE', nuova_data, motivazione },
-    );
-
-    res.json({ success: true, messaggio: 'Deadline modificata' });
+    const esito = await applicaModifica(req.params.id as string, richiesta, motivazione, operatore, impronta);
+    res.json({ success: true, ...esito });
   } catch (err) {
-    console.error('[modifica-deadline] Errore:', err);
-    res.status(500).json({ error: 'Errore interno' });
+    rispondiErroreScadenze(res, err, 'scadenze/applica');
   }
 });
 
@@ -590,63 +636,24 @@ router.post('/pratiche-dettaglio/:id/modifica-deadline', async (req: Authenticat
 // quel giorno. Non e' un modo per spostare il termine di una pratica nuova:
 // vale solo per pratiche gia' comunicate e il giorno deve essere quello
 // comunicato. Da quel momento lo scheduler la tratta come le altre.
+//
+// Dallo Sprint 1D la scheda usa la sezione Scadenze (azione CONFERMA_TERMINE,
+// con anteprima). Questa rotta resta per compatibilita' e passa dallo stesso
+// servizio: stessa storia, stesso audit, stessi controlli.
 router.post('/pratiche-dettaglio/:id/termine-scelta', async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const ruolo = (req.user as any)?.ruolo;
-    if (!['BACKOFFICE_INTERNO', 'ADMIN'].includes(ruolo)) {
-      res.status(403).json({ error: 'Operazione riservata a Backoffice interno e Admin' });
-      return;
-    }
+    const operatore = operatoreScadenze(req, res);
+    if (!operatore) return;
     const { giorno, motivazione } = (req.body ?? {}) as { giorno?: unknown; motivazione?: unknown };
     if (typeof giorno !== 'string' || typeof motivazione !== 'string' || motivazione.trim().length < 5) {
       res.status(400).json({ error: 'Servono il giorno (AAAA-MM-GG) e una motivazione: dove e\' scritto quel giorno' });
       return;
     }
-    try {
-      termineDaGiornoComunicato(giorno);
-    } catch {
-      res.status(400).json({ error: 'Giorno non valido: formato AAAA-MM-GG' });
-      return;
-    }
-
-    const id = req.params.id as string;
-    const p = await prisma.contratto_EOL.findUnique({
-      where: { id },
-      select: {
-        id: true, termine_scelta_giorno: true, termine_scelta_fonte: true,
-        _count: { select: { comunicazioni: { where: { tipo: { in: TIPI_CON_TERMINE }, esito_invio: 'INVIATO' } } } },
-      },
-    });
-    if (!p) { res.status(404).json({ error: 'Pratica non trovata' }); return; }
-    if (p._count.comunicazioni === 0) {
-      res.status(409).json({ error: 'La pratica non e\' ancora stata comunicata: il termine si fissa al primo invio (T-30)' });
-      return;
-    }
-    if (p.termine_scelta_fonte === FONTE_TERMINE.NUOVO_INVIO) {
-      res.status(409).json({ error: 'Il termine e\' stato fissato dal sistema al primo invio (T-30) ed e\' quello comunicato: non si modifica' });
-      return;
-    }
-
-    await prisma.contratto_EOL.update({
-      where: { id },
-      data: {
-        termine_scelta_giorno: giorno,
-        termine_scelta_fonte: FONTE_TERMINE.BACKOFFICE,
-        termine_scelta_nota: motivazione.trim(),
-        termine_scelta_fissato_il: new Date(),
-      },
-    });
-    await registraEvento(id, 'BACKOFFICE', (req.user as any)?.id || 'system', 'TERMINE_SCELTA_VERIFICATO', {
-      giorno,
-      motivazione: motivazione.trim(),
-      precedente_giorno: p.termine_scelta_giorno,
-      precedente_fonte: p.termine_scelta_fonte,
-    });
-
-    res.json({ success: true, messaggio: `Termine confermato: ${formatGiornoIt(giorno)}` });
+    const richiesta = leggiRichiesta({ azione: 'CONFERMA_TERMINE', giorno });
+    const esito = await applicaModifica(req.params.id as string, richiesta, leggiMotivazione(motivazione), operatore, undefined);
+    res.json({ success: true, messaggio: esito.messaggio });
   } catch (err) {
-    console.error('[termine-scelta] Errore:', err);
-    res.status(500).json({ error: 'Errore interno' });
+    rispondiErroreScadenze(res, err, 'termine-scelta');
   }
 });
 
@@ -759,7 +766,7 @@ router.post('/pratiche-dettaglio/:id/nuovo-noleggio-spedito', async (req: Authen
     const c = await prisma.contratto_EOL.findUnique({ where: { id } });
     if (!c) { res.status(404).json({ error: 'Pratica non trovata' }); return; }
 
-    const { dataLimiteSconto, prezzoRiacquisto } = await import('../services/pricing.service.js');
+    const { prezzoRiacquisto } = await import('../services/pricing.service.js');
 
     if (annulla === true) {
       await prisma.contratto_EOL.update({
@@ -786,8 +793,9 @@ router.post('/pratiche-dettaglio/:id/nuovo-noleggio-spedito', async (req: Authen
     if (Number.isNaN(quando.getTime())) { res.status(400).json({ error: 'Data non valida' }); return; }
     quando.setUTCHours(0, 0, 0, 0);
 
-    const giorniMinimi = await configService.getNumero('sconto_nuovo_noleggio.giorni_minimi', 30);
-    const limite = dataLimiteSconto(new Date(c.data_scadenza), giorniMinimi);
+    // La data limite della pratica, deroga del backoffice compresa (Sprint 1D)
+    const { dataLimiteScontoPratica } = await import('../services/pricing.service.js');
+    const limite = (await dataLimiteScontoPratica(c))!;
     if (quando.getTime() > limite.getTime()) {
       res.status(400).json({
         error: `Firma del ${quando.toLocaleDateString('it-IT')}: oltre il limite del ${limite.toLocaleDateString('it-IT')}, lo sconto non spetta`,

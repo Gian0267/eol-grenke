@@ -31,7 +31,7 @@ interface ConfigPagamento {
   pagamento_banca?: string;
 }
 
-type Step = 'STEP_A' | 'STEP_A_CONTATTO' | 'STEP_B_OTP_SCELTA' | 'STEP_B_OTP_VERIFICA' | 'STEP_DIFFERITO' | 'STEP_C' | 'STEP_D' | 'STEP_BONIFICO_OK' | 'STEP_E_SUCCESSO' | 'STEP_E_FALLIMENTO';
+type Step = 'STEP_A' | 'STEP_A_CONTATTO' | 'STEP_B_OTP_SCELTA' | 'STEP_B_OTP_VERIFICA' | 'STEP_DIFFERITO' | 'STEP_TERMINE_SCADUTO' | 'STEP_C' | 'STEP_D' | 'STEP_BONIFICO_OK' | 'STEP_E_SUCCESSO' | 'STEP_E_FALLIMENTO';
 
 type Action =
   | { type: 'SCEGLI_CONTATTATEMI' }
@@ -40,6 +40,7 @@ type Action =
   | { type: 'OTP_INVIATO'; metodo: 'EMAIL' }
   | { type: 'OTP_VERIFICATO'; decisione_id: string }
   | { type: 'PAGAMENTO_DIFFERITO'; data_pagamento: string }
+  | { type: 'TERMINE_PAGAMENTO_SCADUTO'; ultimo_giorno: string | null }
   | { type: 'PAGAMENTO_DISPONIBILE'; decisione_id: string }
   | { type: 'SCEGLI_METODO'; metodo: 'FABRICK' | 'STRIPE'; session_id: string }
   | { type: 'PAGAMENTO_SUCCESSO'; pagamento_id: string; fattura_path: string }
@@ -53,6 +54,8 @@ interface State {
   metodoOtp: 'EMAIL' | null;
   decisione_id: string | null;
   data_pagamento: string | null;
+  /** Ultimo giorno per pagare (AAAA-MM-GG, ora di Roma), quando e' trascorso. */
+  termine_scaduto: string | null;
   metodo_pagamento: 'FABRICK' | 'STRIPE' | null;
   session_id: string | null;
   pagamento_id: string | null;
@@ -73,6 +76,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, step: 'STEP_C', decisione_id: action.decisione_id };
     case 'PAGAMENTO_DIFFERITO':
       return { ...state, step: 'STEP_DIFFERITO', data_pagamento: action.data_pagamento };
+    case 'TERMINE_PAGAMENTO_SCADUTO':
+      return { ...state, step: 'STEP_TERMINE_SCADUTO', termine_scaduto: action.ultimo_giorno };
     case 'PAGAMENTO_DISPONIBILE':
       return { ...state, step: 'STEP_C', decisione_id: action.decisione_id };
     case 'SCEGLI_METODO':
@@ -96,11 +101,18 @@ const initialState: State = {
   metodoOtp: null,
   decisione_id: null,
   data_pagamento: null,
+  termine_scaduto: null,
   metodo_pagamento: null,
   session_id: null,
   pagamento_id: null,
   fattura_path: null,
 };
+
+/** '2026-12-15' → '15/12/2026', senza passare da un istante (niente fuso orario). */
+function giornoIt(giorno: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(giorno);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : giorno;
+}
 
 function formatEur(n: number): string {
   return n.toLocaleString('it-IT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -111,6 +123,7 @@ const STEP_MAP: Record<Step, number> = {
   STEP_A: 1, STEP_A_CONTATTO: 1,
   STEP_B_OTP_SCELTA: 2, STEP_B_OTP_VERIFICA: 2,
   STEP_DIFFERITO: 3,
+  STEP_TERMINE_SCADUTO: 3,
   STEP_C: 3, STEP_D: 4,
   STEP_BONIFICO_OK: 5,
   STEP_E_SUCCESSO: 5, STEP_E_FALLIMENTO: 5,
@@ -130,6 +143,8 @@ export default function FlussoRiacquisto() {
   const [metodoScelto, setMetodoScelto] = useState<'CARTA' | 'BONIFICO' | null>(null);
   // Lo decide il server, pratica per pratica. null = risposta non ancora arrivata.
   const [cartaDisponibile, setCartaDisponibile] = useState<boolean | null>(null);
+  // Ultimo giorno per pagare, deroga del backoffice compresa (dal server)
+  const [terminePagamento, setTerminePagamento] = useState<string | null>(null);
 
   // Contatto form
   const [contattoNome, setContattoNome] = useState('');
@@ -176,6 +191,8 @@ export default function FlussoRiacquisto() {
                 dispatch({ type: 'PAGAMENTO_DIFFERITO', data_pagamento: statoData.data_pagamento });
               } else if (statoData.stato === 'BONIFICO_DICHIARATO') {
                 dispatch({ type: 'BONIFICO_DICHIARATO' });
+              } else if (statoData.stato === 'TERMINE_PAGAMENTO_SCADUTO') {
+                dispatch({ type: 'TERMINE_PAGAMENTO_SCADUTO', ultimo_giorno: statoData.termine_pagamento?.ultimo_giorno ?? null });
               }
             });
         }
@@ -193,7 +210,11 @@ export default function FlussoRiacquisto() {
     let superata = false;
     fetch(`${API_BASE}/api/cliente/decisione/riacquisto/stato`, { headers: { Authorization: `Bearer ${token}` } })
       .then(r => r.ok ? r.json() : null)
-      .then(d => { if (!superata) setCartaDisponibile(d?.carta_disponibile === true); })
+      .then(d => {
+        if (superata) return;
+        setCartaDisponibile(d?.carta_disponibile === true);
+        setTerminePagamento(d?.termine_pagamento?.ultimo_giorno ?? null);
+      })
       .catch(() => { if (!superata) setCartaDisponibile(false); });
     return () => { superata = true; };
   }, [token, state.step]);
@@ -273,6 +294,8 @@ export default function FlussoRiacquisto() {
       if (timerRef.current) clearInterval(timerRef.current);
       if (data.pagamento_differito) {
         dispatch({ type: 'PAGAMENTO_DIFFERITO', data_pagamento: data.data_pagamento });
+      } else if (data.pagamento_scaduto) {
+        dispatch({ type: 'TERMINE_PAGAMENTO_SCADUTO', ultimo_giorno: data.termine_pagamento?.ultimo_giorno ?? null });
       } else {
         dispatch({ type: 'OTP_VERIFICATO', decisione_id: data.decisione_id });
       }
@@ -642,6 +665,29 @@ export default function FlussoRiacquisto() {
             >
               {submitting ? <><Loader2 className="w-4 h-4 animate-spin" /> Verifica in corso...</> : 'Verifica codice'}
             </button>
+          </div>
+        )}
+
+        {/* ===== STEP TERMINE SCADUTO — Decisione registrata, termine per pagare trascorso ===== */}
+        {state.step === 'STEP_TERMINE_SCADUTO' && (
+          <div className="bg-white rounded-xl border p-6 text-center">
+            <CalendarClock className="w-16 h-16 text-amber-500 mx-auto mb-4" />
+            <h2 className="font-semibold text-[#1a3a52] text-xl mb-2">Termine per il pagamento trascorso</h2>
+            <p className="text-sm text-gray-600 mt-2">
+              {state.termine_scaduto
+                ? <>Il termine per il pagamento era il <strong>{giornoIt(state.termine_scaduto)}</strong> e non è più possibile pagare online.</>
+                : <>Il termine per il pagamento è trascorso e non è più possibile pagare online.</>}
+            </p>
+            <p className="text-sm text-gray-600 mt-4">
+              La tua decisione di acquisto resta registrata. Per assistenza contatta Noleggio Su Misura allo <strong>011 4557949</strong>.
+            </p>
+          </div>
+        )}
+
+        {/* ===== Termine per il pagamento (stesso giorno della mail di invito) ===== */}
+        {state.step === 'STEP_C' && terminePagamento && (
+          <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+            Termine per il pagamento: <strong>{giornoIt(terminePagamento)}</strong> (entro fine giornata)
           </div>
         )}
 

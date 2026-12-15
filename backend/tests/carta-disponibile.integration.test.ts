@@ -71,7 +71,10 @@ test('disponibilità della carta per pratica: ciò che /stato dichiara è ciò c
         contratto_grenke_id: `GRENKE-CARTA-${ref}`,
         cliente: { create: { ambiente, ragione_sociale: 'Cliente sintetico', email: 'cliente@example.test', piva: ref } },
         data_stipula: new Date('2024-01-01T12:00:00Z'),
-        data_scadenza: new Date(Date.now() + 10 * 86_400_000),
+        // Dentro la finestra di pagamento (T-26) e prima del termine per pagare
+        // (T-21), che dallo Sprint 1D l'area cliente fa rispettare: a 10 giorni
+        // dalla scadenza il termine sarebbe gia' trascorso.
+        data_scadenza: new Date(Date.now() + 22 * 86_400_000),
         canone_mensile: 30, numero_mesi: 36, monte_canoni: 1080, beni_json: '[]',
         pricing_riacquisto: 100, pricing_grenke: 50, margine_lordo: 50, valore_gift_card: 0,
         stato: 'DECISIONE_RIACQUISTO_IN_CORSO',

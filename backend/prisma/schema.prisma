@@ -67,6 +67,16 @@ model Contratto_EOL {
   // Perche' il termine e' quello, o perche' va verificato (evidenze trovate).
   termine_scelta_nota       String?
   termine_scelta_fissato_il DateTime?
+  // Deroghe del backoffice per questa sola pratica (Sprint 1D). Giorni civili
+  // AAAA-MM-GG, ora di Roma, validi fino a fine giornata. Null = vale la
+  // regola. Non sostituiscono i valori da cui nascono: termine_scelta_giorno
+  // resta il giorno comunicato, la scadenza Grenke resta quella del contratto.
+  // Il valore effettivo e' deroga ?? regola, e lo leggono tutti: area
+  // cliente, email, scheduler e la sua anteprima. Ogni modifica lascia una
+  // riga in Scadenza_Modifica e un evento di audit.
+  deroga_termine_scelta_giorno    String?
+  deroga_termine_pagamento_giorno String?
+  deroga_limite_sconto_giorno     String?
   // Quando il cliente ha DICHIARATO, scegliendo l'opzione nell'area riservata,
   // che attivera' un nuovo noleggio. E' un'intenzione, non la condizione dello
   // sconto. Il link alla piattaforma si ottiene SOLO da qui: cosi' ogni clic
@@ -102,6 +112,7 @@ model Contratto_EOL {
   codici_sconto         Codice_Sconto[]
 
   monitored_emails      MonitoredEmail[]
+  modifiche_scadenze    Scadenza_Modifica[]
 
   @@index([contratto_grenke_id])
   @@index([stato])
@@ -206,6 +217,33 @@ model Richiesta_Contatto {
   esito               String?
   pratica_sbloccata   Boolean       @default(false)
   created_at          DateTime      @default(now())
+}
+
+// Storia delle modifiche alle scadenze di una pratica (Sprint 1D): deroghe,
+// revoche, rettifiche della scadenza Grenke, conferme del termine comunicato,
+// riemissioni del link. Solo inserimenti: una modifica successiva aggiunge una
+// riga, non riscrive la precedente. Le date davvero comunicate al cliente
+// restano nelle Comunicazione inviate, che nessuna di queste azioni tocca.
+model Scadenza_Modifica {
+  id                   String        @id @default(uuid())
+  contratto_eol_id     String
+  contratto_eol        Contratto_EOL @relation(fields: [contratto_eol_id], references: [id], onDelete: Cascade)
+  // TERMINE_SCELTA | TERMINE_PAGAMENTO | LIMITE_SCONTO_NUOVO_NOLEGGIO |
+  // SCADENZA_GRENKE | TERMINE_SCELTA_COMUNICATO | LINK_CLIENTE
+  voce                 String
+  // DEROGA | REVOCA | RETTIFICA | CONFERMA | RIEMISSIONE
+  azione               String
+  valore_precedente    String?
+  valore_nuovo         String?
+  // Il valore che vale per la pratica (deroga o regola), prima e dopo.
+  effettivo_precedente String?
+  effettivo_nuovo      String?
+  motivazione          String
+  operatore_id         String
+  operatore_ruolo      String
+  created_at           DateTime      @default(now())
+
+  @@index([contratto_eol_id, created_at])
 }
 
 model Audit_Event {

@@ -285,10 +285,15 @@ test('termine della scelta: invii, area cliente, scelte, scheduler e ricostruzio
 
   await t.test('il reinvio ripete il giorno salvato anche se la scadenza cambia', async () => {
     adesso('2026-11-25T09:00:00Z');
-    const mod = await chiama('POST', `/api/backoffice/pratiche-dettaglio/${p4.id}/modifica-deadline`, {
-      utente: backoffice.id, body: { nuova_data: '2027-01-15T00:00:00.000Z', motivazione: 'Fixture: scadenza spostata' },
+    // Dallo Sprint 1D la scadenza si rettifica dalla sezione Scadenze: prima
+    // l'anteprima, poi il salvataggio con la sua impronta.
+    const rettifica = { azione: 'RETTIFICA_SCADENZA', giorno: '2027-01-15' };
+    const ante = await chiama('POST', `/api/backoffice/pratiche-dettaglio/${p4.id}/scadenze/anteprima`, { utente: backoffice.id, body: rettifica });
+    assert.equal(ante.status, 200, JSON.stringify(ante.body));
+    const mod = await chiama('POST', `/api/backoffice/pratiche-dettaglio/${p4.id}/scadenze/applica`, {
+      utente: backoffice.id, body: { ...rettifica, motivazione: 'Fixture: scadenza spostata', impronta: ante.body.impronta },
     });
-    assert.equal(mod.status, 200);
+    assert.equal(mod.status, 200, JSON.stringify(mod.body));
     const prima = inviate.length;
     const r = await chiama('POST', `/api/backoffice/pratiche-dettaglio/${p4.id}/reinvia-comunicazione`, { utente: backoffice.id, body: { canale: 'TUTTI' } });
     assert.equal(r.status, 200, JSON.stringify(r.body));
@@ -593,7 +598,7 @@ test('termine della scelta: invii, area cliente, scelte, scheduler e ricostruzio
     // b) Ordine inverso: silenzio gia' scritto, la scelta (anche "in tempo") viene rifiutata
     const p16 = await nuovaPratica({ stato: 'IN_ATTESA_DECISIONE', termine });
     await comunicazioneStorica(p16, 'COMUNICAZIONE_INIZIALE', 'EMAIL', rendi('comunicazione_iniziale', '11/12/2026'));
-    assert.equal(await termini.marcaSilenzioSeAncoraSenzaScelta(p16.id), true);
+    assert.equal(await termini.marcaSilenzioSeAncoraSenzaScelta(p16.id, termine.giorno), true);
     adesso('2026-12-11T22:00:00Z');
     await assert.rejects(
       termini.registraSceltaEntroTermine(p16.id, {}, async tx => {
@@ -603,6 +608,6 @@ test('termine della scelta: invii, area cliente, scelte, scheduler e ricostruzio
     );
     assert.equal(await prisma.decisione_Cliente.count({ where: { contratto_eol_id: p16.id } }), 0);
     // E una pratica con scelta non viene mai marcata
-    assert.equal(await termini.marcaSilenzioSeAncoraSenzaScelta(p14.id), false);
+    assert.equal(await termini.marcaSilenzioSeAncoraSenzaScelta(p14.id, termine.giorno), false);
   });
 });

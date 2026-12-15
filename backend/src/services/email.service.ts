@@ -97,7 +97,8 @@ export async function inviaComunicazioneIniziale(
 
   // Termine per la scelta (Sprint 1A). Una pratica gia' comunicata ha gia'
   // detto al cliente un giorno, e i reinvii devono ripetere quello: mai un
-  // ricalcolo. Al primo invio si fissa il T-30 incluso, ora di Roma, e si
+  // ricalcolo. Se il backoffice ha impostato una deroga (Sprint 1D) i reinvii
+  // riportano il giorno della deroga, che e' quello che vale. Al primo invio si fissa il T-30 incluso, ora di Roma, e si
   // salva PRIMA di spedire, cosi' la data scritta nella mail e' quella della
   // pratica anche se l'invio si interrompe a meta'.
   const giaComunicata = (await prisma.comunicazione.count({
@@ -143,7 +144,7 @@ export async function inviaComunicazioneIniziale(
 
   // Il link dura almeno fino a fine giornata del termine, e comunque fino a
   // fine giornata dell'ultimo giorno per pagare.
-  const exp = Math.floor((await scadenzaLinkPratica(dataScadenza, termine)).getTime() / 1000);
+  const exp = Math.floor((await scadenzaLinkPratica(dataScadenza, termine, contratto.deroga_termine_pagamento_giorno)).getTime() / 1000);
   const token = jwt.sign(
     {
       contratto_eol_id: contratto.id,
@@ -390,7 +391,9 @@ export async function inviaPropostaNuovoNoleggio(
   let linkAssistenza = '';
   if (contratto.data_scadenza) {
     const exp = Math.floor(
-      (await scadenzaLinkPratica(new Date(contratto.data_scadenza), termineDellaPratica(contratto))).getTime() / 1000,
+      (await scadenzaLinkPratica(
+        new Date(contratto.data_scadenza), termineDellaPratica(contratto), contratto.deroga_termine_pagamento_giorno,
+      )).getTime() / 1000,
     );
     // Un token gia' scaduto darebbe un link morto: in quel caso si tace,
     // invece di mandare il cliente contro un errore.

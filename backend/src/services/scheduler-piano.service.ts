@@ -125,6 +125,17 @@ export type PraticaRiacquisto = Prisma.Contratto_EOLGetPayload<{ include: { clie
 
 export interface Assegnatario { id: string; nome: string; email: string; ruolo: string }
 
+/**
+ * Piano di una sola pratica (Sprint 1D): l'anteprima di una modifica alle
+ * scadenze chiede al piano che cosa farebbe il giro con la pratica com'e' e
+ * con la modifica applicata. `ritocca` cambia i campi della pratica letta, in
+ * memoria: nel database non si scrive niente.
+ */
+export interface FiltroPiano {
+  id: string;
+  ritocca?: <T extends object>(p: T) => T;
+}
+
 export interface PianoSenzaScelta {
   pratiche: PraticaSenzaScelta[];
   solleciti: { pratica: PraticaSenzaScelta; def: SollecitoDef; termine: TermineScelta; giorni: number }[];
@@ -162,12 +173,15 @@ export interface PianoPagamenti {
  * Pratiche comunicate e ancora senza scelta: solleciti, escalation telefoniche
  * e silenzio. Stesse condizioni, nello stesso ordine, del giro di sempre.
  */
-export async function pianificaPraticheSenzaScelta(oggi: Date, regole: RegoleGiro, db: Db): Promise<PianoSenzaScelta> {
+export async function pianificaPraticheSenzaScelta(
+  oggi: Date, regole: RegoleGiro, db: Db, filtro?: FiltroPiano,
+): Promise<PianoSenzaScelta> {
   const inizioGiornata = startOfDay(oggi);
-  const pratiche = await db.contratto_EOL.findMany({
-    where: { stato: { in: ['COMUNICAZIONE_INVIATA', 'IN_ATTESA_DECISIONE'] } },
+  const lette = await db.contratto_EOL.findMany({
+    where: { stato: { in: ['COMUNICAZIONE_INVIATA', 'IN_ATTESA_DECISIONE'] }, ...(filtro ? { id: filtro.id } : {}) },
     include: includeSenzaScelta,
   });
+  const pratiche = filtro?.ritocca ? lette.map(p => filtro.ritocca!(p)) : lette;
 
   const piano: PianoSenzaScelta = { pratiche, solleciti: [], escalation: [], silenzio: [], saltate: [] };
 
@@ -257,14 +271,17 @@ export async function pianificaPraticheSenzaScelta(oggi: Date, regole: RegoleGir
  * Riacquisti: primo invito al pagamento (dal T-26) e promemoria (dal T-23),
  * con il controllo dello Sprint 1B uguale per entrambi.
  */
-export async function pianificaPagamenti(oggi: Date, regole: RegoleGiro, db: Db): Promise<PianoPagamenti> {
+export async function pianificaPagamenti(
+  oggi: Date, regole: RegoleGiro, db: Db, filtro?: FiltroPiano,
+): Promise<PianoPagamenti> {
   const inizioGiornata = startOfDay(oggi);
   // DECISIONE_RIACQUISTO_IN_CORSO lo imposta il flusso cliente; quando la
   // decisione la registra il backoffice lo stato resta DECISIONE_RIACQUISTO.
-  const pratiche = await db.contratto_EOL.findMany({
-    where: { stato: { in: ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'] } },
+  const lette = await db.contratto_EOL.findMany({
+    where: { stato: { in: ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'] }, ...(filtro ? { id: filtro.id } : {}) },
     include: { cliente: true },
   });
+  const pratiche = filtro?.ritocca ? lette.map(p => filtro.ritocca!(p)) : lette;
 
   const piano: PianoPagamenti = { pratiche, invii: [], saltate: [] };
 
@@ -304,7 +321,7 @@ export async function pianificaPagamenti(oggi: Date, regole: RegoleGiro, db: Db)
       pratica,
       promemoria,
       giorni,
-      terminePagamento: await terminePagamentoPratica(new Date(pratica.data_scadenza)),
+      terminePagamento: (await terminePagamentoPratica(pratica))!,
       link: await statoLinkCliente(pratica, oggi),
     });
   }
@@ -316,16 +333,18 @@ export async function pianificaPagamenti(oggi: Date, regole: RegoleGiro, db: Db)
  * Perche' l'invito (o il promemoria) al pagamento non va spedito, o null se va
  * spedito. Stesso controllo per il primo invito e per il promemoria:
  *  - l'ultimo giorno utile per pagare e' trascorso (ora di Roma): il termine e'
- *    quello dello Sprint 1A, lo stesso scritto nella mail e a cui arriva il link;
+ *    quello dello Sprint 1A, lo stesso scritto nella mail e a cui arriva il link,
+ *    o la deroga del backoffice se c'e' (Sprint 1D);
  *  - il cliente ha gia' dichiarato un bonifico, in attesa di verifica;
  *  - il pagamento risulta completato.
  */
 export async function motivoPerNonInvitare(
-  pratica: { id: string; data_scadenza: Date | null },
+  pratica: { id: string; data_scadenza: Date | null; deroga_termine_pagamento_giorno: string | null },
   ora: Date,
   db: Db,
 ): Promise<string | null> {
-  const termine = await terminePagamentoPratica(new Date(pratica.data_scadenza!));
+  const termine = await terminePagamentoPratica(pratica);
+  if (!termine) return 'la pratica non ha una data di scadenza';
   if (termineRaggiunto(termine, ora)) {
     return `termine per pagare trascorso (ultimo giorno ${formatGiornoIt(termine.ultimoGiorno)})`;
   }
@@ -350,6 +369,8 @@ type PraticaConLink = {
   token_accesso_cliente: string | null;
   termine_scelta_giorno: string | null;
   termine_scelta_fonte: string | null;
+  deroga_termine_scelta_giorno: string | null;
+  deroga_termine_pagamento_giorno: string | null;
 };
 
 /**
@@ -359,7 +380,9 @@ type PraticaConLink = {
  */
 export async function scadenzaLinkSecondi(pratica: PraticaConLink): Promise<number | null> {
   if (!pratica.data_scadenza) return null;
-  const fine = await scadenzaLinkPratica(new Date(pratica.data_scadenza), termineDellaPratica(pratica));
+  const fine = await scadenzaLinkPratica(
+    new Date(pratica.data_scadenza), termineDellaPratica(pratica), pratica.deroga_termine_pagamento_giorno,
+  );
   return Math.floor(fine.getTime() / 1000);
 }
 
