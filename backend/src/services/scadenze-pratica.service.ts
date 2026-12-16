@@ -318,6 +318,8 @@ export async function scadenzeEffettive(p: PraticaScadenze, ora: Date): Promise<
 // ─── Controlli sulla pratica ──────────────────────────────────────────────
 
 const STATI_RIACQUISTO = ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO', 'RIACQUISTO_IN_ATTESA_CHIAMATA'];
+/** Gli stati in cui il cliente puo' pagare online: gli stessi della «Richiesta di pagamento» e del checkout. */
+const STATI_PAGAMENTO = ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'];
 
 function controllaAmmissibile(p: PraticaScadenze, r: RichiestaModifica): void {
   const comunicata = p._count.comunicazioni > 0;
@@ -659,7 +661,11 @@ export async function applicaModifica(
           await tx.contratto_EOL.update({ where: { id }, data: { token_accesso_cliente: token } });
         }
         dopoPratica = { ...p, token_accesso_cliente: token };
-        link = `${process.env.FRONTEND_URL || 'http://localhost:5173'}/pratica/${token}`;
+        // Riacquisto scelto: la pagina di pagamento, come la mail di invito e il
+        // «Link di pagamento» della scheda (Sprint 2A). Prima portava all'area
+        // con le quattro opzioni e il termine di scelta in rosso.
+        link = `${process.env.FRONTEND_URL || 'http://localhost:5173'}/pratica/${token}`
+          + (STATI_PAGAMENTO.includes(p.stato) ? '/riacquisto' : '');
         break;
       }
     }

@@ -21,7 +21,7 @@ import {
 } from './termine-scelta.service.js';
 import {
   ESCALATION_DEFS, SOLLECITO_DEFS, assegnatarioEscalation, diffDays, leggiRegoleGiro, motivoPerNonInvitare, pianificaPagamenti,
-  pianificaPraticheSenzaScelta, scadenzaLinkSecondi, tokenSalvatoRiusabile, type AzioneSaltata, type RegoleGiro,
+  pianificaPraticheSenzaScelta, scadenzaLinkSecondi, statoLinkCliente, tokenSalvatoRiusabile, type AzioneSaltata, type RegoleGiro,
 } from './scheduler-piano.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -786,13 +786,33 @@ export async function inviaRichiestaPagamento(
   if (!pratica.data_scadenza) {
     return { ok: false, errore: 'La pratica non ha una data di scadenza: il link di pagamento non puo\' essere generato' };
   }
-  // Un token gia' scaduto produrrebbe un link morto: meglio dirlo prima che
-  // far partire una mail con un pulsante che non porta da nessuna parte.
-  if (await tokenClienteValido(pratica) === null) {
-    return {
-      ok: false,
-      errore: 'Il contratto e\' troppo vicino alla scadenza (o gia\' scaduto): il link di pagamento non sarebbe piu\' valido',
-    };
+
+  // Stesso controllo del giro notturno (Sprint 2A): termine per pagare
+  // effettivo, deroga del backoffice compresa; bonifico gia' dichiarato;
+  // pagamento completato. Prima qui si guardava solo la finestra del link, che
+  // segue anche il termine di scelta: con quello prorogato, o con un bonifico
+  // dichiarato, la mail chiedeva di pagare e l'area cliente il pagamento lo
+  // rifiutava.
+  const ora = new Date();
+  const motivo = await motivoPerNonInvitare(pratica, ora, prisma);
+  if (motivo) {
+    const termine = await terminePagamentoPratica(pratica);
+    if (termine && termineRaggiunto(termine, ora)) {
+      return {
+        ok: false,
+        errore: `Il termine per il pagamento era il ${formatGiornoIt(termine.ultimoGiorno)}`
+          + `${pratica.deroga_termine_pagamento_giorno ? ' (deroga del backoffice)' : ''}, fino a fine giornata ora di Roma: `
+          + 'il cliente non puo\' piu\' pagare online e la richiesta non parte. Per riaprirlo serve una deroga al termine per il pagamento, '
+          + 'dalla sezione "Scadenze e deroghe".',
+      };
+    }
+    return { ok: false, errore: `Richiesta non inviata: ${motivo}.` };
+  }
+  // Solo lettura: una richiesta rifiutata non deve firmare link. Il link si
+  // firma, se serve, soltanto quando la mail parte davvero (inviaInvitoPagamento).
+  const link = await statoLinkCliente(pratica, ora);
+  if (!link.valido) {
+    return { ok: false, errore: `Il link di pagamento non sarebbe valido: ${link.motivo}` };
   }
 
   // Chi ha dichiarato che attivera' un nuovo noleggio e ha ancora tempo non va

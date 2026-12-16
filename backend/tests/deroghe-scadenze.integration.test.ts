@@ -369,7 +369,8 @@ test('deroghe alle scadenze: anteprima, salvataggio senza invii, audit, area cli
     assert.equal(inviate.length, 0, 'la riemissione non spedisce il link');
     const nuovo = (await leggi(R.id)).token_accesso_cliente!;
     assert.notEqual(nuovo, vecchio);
-    assert.equal(link.body.link, `https://eol.example.test/pratica/${nuovo}`);
+    // R ha scelto il riacquisto: la pagina di pagamento, come la mail di invito (Sprint 2A)
+    assert.equal(link.body.link, `https://eol.example.test/pratica/${nuovo}/riacquisto`);
     assert.equal(new Date((jwt.decode(nuovo) as { exp: number }).exp * 1000).toISOString(), FINE_15_12);
     const evLink = JSON.parse((await prisma.audit_Event.findFirstOrThrow({ where: { contratto_eol_id: R.id, azione: 'LINK_CLIENTE_RIEMESSO' } })).dati_json);
     assert.equal(evLink.valore_precedente, FINE_11_12);
