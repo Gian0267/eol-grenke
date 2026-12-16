@@ -489,13 +489,13 @@ test('pagamento dopo il termine ordinario con deroga del backoffice', { skip: !d
     assert.ok(!evRiemesso.dati_json.includes(v2) && !evRiemesso.dati_json.includes(R.v1), 'il token non finisce nell\'audit');
     assert.equal(JSON.parse(evRiemesso.dati_json).valore_nuovo, FINE_18_12);
     // Storico e audit del tentativo fallito
-    assert.deepEqual((await comunicazioni(R.p.id)).map(c => c.esito_invio), ['ERRORE']);
+    assert.deepEqual((await comunicazioni(R.p.id)).map(c => c.esito_invio), ['RIFIUTATO']);
     assert.deepEqual(
       (({ esito, causa }) => ({ esito, causa }))(await ultimoAudit(R.p.id, 'INVITO_PAGAMENTO_INVIATO')),
-      { esito: 'ERRORE', causa: 'RIFIUTO_PROVIDER' },
+      { esito: 'RIFIUTATO', causa: 'RIFIUTO_PROVIDER' },
     );
     const manualeR = await ultimoAudit(R.p.id, 'MODIFICA_BACKOFFICE');
-    assert.equal(manualeR.esito_invio, 'ERRORE');
+    assert.equal(manualeR.esito_invio, 'RIFIUTATO');
     assert.equal(manualeR.causa, 'RIFIUTO_PROVIDER');
     assert.equal(manualeR.link_riemesso, true);
     // Il link nuovo e' disponibile, il precedente vale fino alla sua scadenza
@@ -515,14 +515,14 @@ test('pagamento dopo il termine ordinario con deroga del backoffice', { skip: !d
     assert.equal(tokenNelLink(inviate[n]!.html), v2, 'riusa il link riemesso al primo tentativo');
     assert.equal((await leggi(R.p.id)).token_accesso_cliente, v2);
     assert.deepEqual(await conteggi(R.p.id), { riemissioni: primaR.riemissioni + 1, audit_riemissioni: primaR.audit_riemissioni + 1 });
-    assert.deepEqual((await comunicazioni(R.p.id)).map(c => c.esito_invio), ['ERRORE', 'INVIATO']);
+    assert.deepEqual((await comunicazioni(R.p.id)).map(c => c.esito_invio), ['RIFIUTATO', 'INVIATO']);
     const manualeR2 = await ultimoAudit(R.p.id, 'MODIFICA_BACKOFFICE');
     assert.equal(manualeR2.esito_invio, 'INVIATO');
     assert.equal(manualeR2.link_riemesso, false);
     assert.equal(await usabile(R.v1), true, 'il precedente vale ancora fino a fine 17/12');
     assert.ok((await chiama('GET', `/api/backoffice/pratiche-dettaglio/${R.p.id}`, { utente: backoffice.id })).body.invito_pagamento_inviato);
 
-    // ─── Eccezione del provider ───
+    // ─── Eccezione del provider: esito incerto, la mail potrebbe essere partita ───
     const E = await preparata();
     const primaE = await conteggi(E.p.id);
     const vistoE = osserva(E.p.id, E.v1);
@@ -530,14 +530,18 @@ test('pagamento dopo il termine ordinario con deroga del backoffice', { skip: !d
     const eccezione = await richiestaPagamento(E.p.id);
     modoEmail = 'accetta'; alMomentoDellInvio = null;
     assert.equal(eccezione.status, 424, JSON.stringify(eccezione.body));
-    assert.match(eccezione.body.error, /il servizio di posta non ha risposto/);
+    assert.match(eccezione.body.error, /Non e' certo che la mail sia partita/);
+    assert.match(eccezione.body.error, /potrebbe arrivargli due volte/);
     assert.doesNotMatch(eccezione.body.error, /ECONNRESET|grezzo|smtp\.fixture/);
     assert.deepEqual(vistoE, { token_nuovo_salvato: true, riemissione_tracciata: primaE.audit_riemissioni + 1 });
     const v2e = (await leggi(E.p.id)).token_accesso_cliente!;
-    assert.deepEqual((await comunicazioni(E.p.id)).map(c => c.esito_invio), ['ERRORE']);
-    assert.equal((await ultimoAudit(E.p.id, 'INVITO_PAGAMENTO_INVIATO')).causa, 'ECCEZIONE_PROVIDER');
+    assert.deepEqual((await comunicazioni(E.p.id)).map(c => c.esito_invio), ['INCERTO']);
+    assert.deepEqual(
+      (({ esito, causa }) => ({ esito, causa }))(await ultimoAudit(E.p.id, 'INVITO_PAGAMENTO_INVIATO')),
+      { esito: 'INCERTO', causa: 'ECCEZIONE_PROVIDER' },
+    );
     const manualeE = await ultimoAudit(E.p.id, 'MODIFICA_BACKOFFICE');
-    assert.equal(manualeE.esito_invio, 'ERRORE');
+    assert.equal(manualeE.esito_invio, 'INCERTO');
     assert.equal(manualeE.causa, 'ECCEZIONE_PROVIDER');
     assert.ok(!JSON.stringify(manualeE).includes('ECONNRESET'), 'niente errore grezzo nell\'audit');
     assert.equal(await usabile(v2e), true);

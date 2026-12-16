@@ -74,7 +74,19 @@ export interface SchedulerReport {
   silenzio_sospesi_nuovo_noleggio: number;
   /** Sprint 1E: come sopra, ma la dichiarazione e' arrivata fra il piano e la scrittura. */
   silenzio_evitati_nuovo_noleggio: number;
+  /** Inviti e promemoria accettati dal provider. Solo questi contano come spediti. */
   inviti_pagamento_inviati: number;
+  /** Rifiutati dal provider (esito RIFIUTATO): non partiti, il giro successivo li riprova nelle stesse finestre. */
+  inviti_pagamento_rifiutati: number;
+  /**
+   * Esito incerto (rete caduta, timeout, errore del server): il provider
+   * potrebbe averli accettati. Restano nello storico con esito INCERTO.
+   */
+  inviti_pagamento_esito_incerto: number;
+  /** Fermi per un tentativo precedente con esito incerto: ne' reinvio ne' promemoria finche' il backoffice non decide. */
+  inviti_pagamento_sospesi_esito_incerto: number;
+  /** Fermi per un tentativo storico in ERRORE senza causa (rifiuto o timeout?): da verificare. */
+  inviti_pagamento_da_verificare: number;
   /** Inviti e promemoria non spediti: termine per pagare trascorso, bonifico dichiarato o pagamento completato. */
   inviti_pagamento_saltati: number;
   /** Inviti non spediti perche' manca un link valido alla pratica: segnalati al backoffice. */
@@ -166,6 +178,10 @@ export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = 
     silenzio_sospesi_nuovo_noleggio: 0,
     silenzio_evitati_nuovo_noleggio: 0,
     inviti_pagamento_inviati: 0,
+    inviti_pagamento_rifiutati: 0,
+    inviti_pagamento_esito_incerto: 0,
+    inviti_pagamento_sospesi_esito_incerto: 0,
+    inviti_pagamento_da_verificare: 0,
     inviti_pagamento_saltati: 0,
     inviti_pagamento_senza_link: 0,
     codici_sconto_scaduti: 0,
@@ -292,7 +308,10 @@ export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = 
         // prevede all'istante di riferimento.
         const esito = await inviaInvitoPagamento(pratica, { promemoria });
         if (esito.inviato) {
-          report.inviti_pagamento_inviati++;
+          // Conta come spedito solo cio' che il provider ha accettato
+          if (esito.esito === 'INVIATO') report.inviti_pagamento_inviati++;
+          else if (esito.esito === 'RIFIUTATO') report.inviti_pagamento_rifiutati++;
+          else report.inviti_pagamento_esito_incerto++;
         } else {
           report.inviti_pagamento_senza_link++;
           console.warn(`[Scheduler] ${che} pagamento NON inviato per ${pratica.contratto_nsm_id}: ${esito.motivo}`);
@@ -318,7 +337,7 @@ export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = 
     console.error(`[Scheduler] ${msg}`);
   }
 
-  console.log(`[Scheduler] Completato: ${report.solleciti_inviati} solleciti, ${report.escalation_creati} escalation, ${report.silenzio_marcati} silenzio, ${report.inviti_pagamento_inviati} inviti pagamento (${report.inviti_pagamento_saltati} saltati, ${report.inviti_pagamento_senza_link} senza link), ${report.codici_sconto_scaduti} codici sconto scaduti, ${report.errori.length} errori`);
+  console.log(`[Scheduler] Completato: ${report.solleciti_inviati} solleciti, ${report.escalation_creati} escalation, ${report.silenzio_marcati} silenzio, ${report.inviti_pagamento_inviati} inviti pagamento (${report.inviti_pagamento_rifiutati} rifiutati, ${report.inviti_pagamento_esito_incerto} esito incerto, ${report.inviti_pagamento_sospesi_esito_incerto + report.inviti_pagamento_da_verificare} sospesi, ${report.inviti_pagamento_saltati} saltati, ${report.inviti_pagamento_senza_link} senza link), ${report.codici_sconto_scaduti} codici sconto scaduti, ${report.errori.length} errori`);
   return report;
 }
 
@@ -639,23 +658,23 @@ async function segnalaInvitoBloccato(pratica: any, motivo: string, promemoria: b
 
 /**
  * `inviato`: la mail e' stata passata al provider e il tentativo e' registrato
- * (comunicazione e audit). `accettato`: il provider l'ha presa in carico.
- * Un tentativo inviato ma non accettato e' un invio FALLITO.
+ * (comunicazione e audit). `esito` e' quello scritto nella comunicazione:
+ *  - INVIATO: il provider l'ha accettata;
+ *  - RIFIUTATO: rifiuto esplicito documentato, la mail non e' partita (prima
+ *    del Sprint 2A un invio fallito era ERRORE, senza distinguere il timeout);
+ *  - INCERTO: eccezione, rete caduta, timeout o errore del server; il
+ *    provider potrebbe averla accettata.
+ * Solo INVIATO e' un invio riuscito.
  */
+export type EsitoInvioProvider = 'INVIATO' | 'RIFIUTATO' | 'INCERTO';
 type EsitoInvito =
-  | { inviato: true; accettato: boolean; eccezione: boolean }
+  | { inviato: true; esito: EsitoInvioProvider }
   | { inviato: false; motivo: string };
 
 async function inviaInvitoPagamento(pratica: any, opts?: {
   promemoria?: boolean;
   /** Link gia' pronto e tracciato da chi chiama («Richiesta di pagamento»). Senza, lo trova o lo firma tokenClienteValido. */
   token?: string;
-  /**
-   * «Richiesta di pagamento»: un'eccezione del provider diventa un tentativo
-   * fallito, registrato come il rifiuto esplicito. Il giro notturno non lo
-   * chiede: li' l'eccezione resta un errore del giro, come prima.
-   */
-  registraEccezione?: boolean;
 }): Promise<EsitoInvito> {
   const promemoria = opts?.promemoria === true;
 
@@ -721,17 +740,20 @@ async function inviaInvitoPagamento(pratica: any, opts?: {
     ? `Promemoria: pagamento riacquisto beni (contratto ${pratica.contratto_grenke_id})`
     : `Riacquisto beni — Procedi con il pagamento (contratto ${pratica.contratto_grenke_id})`;
 
+  // Un'eccezione del provider e' un esito incerto: la mail potrebbe essere
+  // stata accettata prima che la risposta si perdesse. Si registra come tale,
+  // sia nel giro notturno sia per «Richiesta di pagamento»: prima, nel giro,
+  // diventava un errore del giro senza traccia nello storico, e la notte dopo
+  // il primo invito ripartiva (possibile doppione).
   let sendResult: SendResult;
-  let eccezione = false;
   try {
     sendResult = await emailProviderPerAmbiente(pratica.ambiente).send(pratica.cliente.email, oggetto, html);
   } catch (err) {
-    if (!opts?.registraEccezione) throw err;
-    eccezione = true;
     // Il testo dell'errore resta nel log del server, non nell'audit ne' all'operatore
-    console.warn(`[Richiesta pagamento] Eccezione del provider email per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`);
-    sendResult = { success: false, error: 'eccezione del provider' };
+    console.warn(`[Scheduler] Eccezione del provider email per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`);
+    sendResult = { success: false, error: 'eccezione del provider', esitoIncerto: true };
   }
+  const esito: EsitoInvioProvider = sendResult.success ? 'INVIATO' : sendResult.esitoIncerto ? 'INCERTO' : 'RIFIUTATO';
 
   await prisma.comunicazione.create({
     data: {
@@ -742,23 +764,25 @@ async function inviaInvitoPagamento(pratica: any, opts?: {
       oggetto,
       corpo_html: html,
       data_invio: new Date(),
-      esito_invio: sendResult.success ? 'INVIATO' : 'ERRORE',
+      esito_invio: esito,
     },
   });
 
   await registraEvento(pratica.id, 'SISTEMA', 'SCHEDULER', promemoria ? 'PROMEMORIA_PAGAMENTO_INVIATO' : 'INVITO_PAGAMENTO_INVIATO', {
     canale: 'EMAIL',
     destinatario: pratica.cliente.email,
-    esito: sendResult.success ? 'INVIATO' : 'ERRORE',
-    ...(sendResult.success ? {} : { causa: eccezione ? 'ECCEZIONE_PROVIDER' : 'RIFIUTO_PROVIDER' }),
+    esito,
+    ...(esito === 'INVIATO' ? {} : { causa: esito === 'INCERTO' ? 'ECCEZIONE_PROVIDER' : 'RIFIUTO_PROVIDER' }),
   });
 
-  if (sendResult.success) {
+  if (esito === 'INVIATO') {
     console.log(`[Scheduler] Invito pagamento inviato a ${pratica.cliente.email} per ${pratica.contratto_nsm_id}`);
+  } else if (esito === 'INCERTO') {
+    console.warn(`[Scheduler] Invito pagamento ESITO INCERTO per ${pratica.contratto_nsm_id}: ${sendResult.error}`);
   } else {
-    console.warn(`[Scheduler] Invito pagamento ERRORE SMTP per ${pratica.contratto_nsm_id}: ${sendResult.error}`);
+    console.warn(`[Scheduler] Invito pagamento RIFIUTATO per ${pratica.contratto_nsm_id}: ${sendResult.error}`);
   }
-  return { inviato: true, accettato: sendResult.success, eccezione };
+  return { inviato: true, esito };
 }
 
 export function startSchedulerCron(): void {
@@ -797,7 +821,8 @@ export function startSchedulerCron(): void {
  *
  * Esito (Sprint 2A): `ok` solo se il provider ha accettato la mail. Un rifiuto
  * o un'eccezione del provider danno `invio_fallito`, con il tentativo
- * registrato nello storico (comunicazione con esito ERRORE) e nell'audit.
+ * registrato nello storico (comunicazione con esito RIFIUTATO se rifiutata,
+ * INCERTO se il provider potrebbe averla accettata) e nell'audit.
  * Se serviva un link nuovo, e' gia' salvato e tracciato prima dell'invio e
  * resta disponibile; il precedente vale fino alla sua scadenza.
  */
@@ -910,29 +935,36 @@ export async function inviaRichiestaPagamento(
     });
   }
 
-  const esito = await inviaInvitoPagamento(pratica, { promemoria: opts?.promemoria, token, registraEccezione: true });
+  const esito = await inviaInvitoPagamento(pratica, { promemoria: opts?.promemoria, token });
   if (!esito.inviato) return { ok: false, errore: `Invito non inviato: ${esito.motivo}`, link_riemesso: linkRiemesso };
 
   await registraEvento(pratica.id, 'BACKOFFICE', opts?.operatoreId ?? 'system', 'MODIFICA_BACKOFFICE', {
     sotto_azione: opts?.promemoria ? 'PROMEMORIA_PAGAMENTO_MANUALE' : 'INVITO_PAGAMENTO_MANUALE',
     ambiente: pratica.ambiente,
     destinatario: pratica.cliente.email,
-    esito_invio: esito.accettato ? 'INVIATO' : 'ERRORE',
-    ...(esito.accettato ? {} : { causa: esito.eccezione ? 'ECCEZIONE_PROVIDER' : 'RIFIUTO_PROVIDER' }),
+    esito_invio: esito.esito,
+    ...(esito.esito === 'INVIATO' ? {} : { causa: esito.esito === 'INCERTO' ? 'ECCEZIONE_PROVIDER' : 'RIFIUTO_PROVIDER' }),
     link_riemesso: linkRiemesso,
     // Il pagamento online e' aperto per il cliente; non e' una prova d'invio (vedi esito_invio)
     finestra_pagamento_aperta: true,
   });
 
-  if (!esito.accettato) {
+  if (esito.esito !== 'INVIATO') {
+    const dove = linkRiemesso
+      ? 'Il link di pagamento nuovo e\' gia\' pronto in «Link di pagamento»'
+      : 'Il link di pagamento resta quello in «Link di pagamento»';
     return {
       ok: false,
       invio_fallito: true,
       link_riemesso: linkRiemesso,
-      errore: `La mail non e' partita: il servizio di posta ${esito.eccezione ? 'non ha risposto' : 'ha rifiutato l\'invio'}. `
-        + 'Il tentativo e\' registrato nello storico della pratica. '
-        + (linkRiemesso ? 'Il link di pagamento nuovo e\' gia\' pronto in «Link di pagamento»' : 'Il link di pagamento resta quello in «Link di pagamento»')
-        + ': puoi riprovare piu\' tardi o darlo al cliente al telefono.',
+      errore: esito.esito === 'INCERTO'
+        // Il provider potrebbe averla accettata: riprovare puo' dare un doppione
+        ? 'Non e\' certo che la mail sia partita: il servizio di posta non ha dato una risposta. '
+          + 'Il tentativo e\' registrato nello storico della pratica come esito incerto. '
+          + `${dove}: prima di riprovare chiedi al cliente se l'ha ricevuta, altrimenti potrebbe arrivargli due volte.`
+        : 'La mail non e\' partita: il servizio di posta ha rifiutato l\'invio. '
+          + 'Il tentativo e\' registrato nello storico della pratica. '
+          + `${dove}: puoi riprovare piu' tardi o darlo al cliente al telefono.`,
     };
   }
   return { ok: true, ambiente: pratica.ambiente, link_riemesso: linkRiemesso };

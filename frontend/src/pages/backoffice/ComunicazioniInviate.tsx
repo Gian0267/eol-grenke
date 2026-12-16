@@ -155,6 +155,8 @@ export default function ComunicazioniInviate({ canale }: { canale: 'EMAIL' | 'PE
           >
             <option value="">Tutti</option>
             <option value="INVIATO">Inviato</option>
+            <option value="RIFIUTATO">Rifiutato</option>
+            <option value="INCERTO">Esito incerto</option>
             <option value="ERRORE">Errore</option>
           </select>
         </div>
@@ -219,9 +221,14 @@ export default function ComunicazioniInviate({ canale }: { canale: 'EMAIL' | 'PE
                     <td className="px-4 py-3 text-stone">{c.destinatario}</td>
                     <td className="px-4 py-3">
                       <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                        c.esito === 'INVIATO' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'
-                      }`}>
-                        {c.esito === 'INVIATO' ? 'Inviato' : 'Errore'}
+                        c.esito === 'INVIATO' ? 'bg-green-100 text-green-800'
+                          : c.esito === 'INCERTO' ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800'
+                      }`} title={
+                        c.esito === 'INCERTO' ? 'Il servizio di posta non ha dato una risposta: la mail potrebbe essere partita'
+                          : c.esito === 'RIFIUTATO' ? 'Il servizio di posta ha rifiutato l\'invio: la mail non e\' partita'
+                          : undefined
+                      }>
+                        {c.esito === 'INVIATO' ? 'Inviato' : c.esito === 'INCERTO' ? 'Esito incerto' : c.esito === 'RIFIUTATO' ? 'Rifiutato' : 'Errore'}
                       </span>
                     </td>
                   </tr>

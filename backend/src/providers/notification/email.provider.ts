@@ -5,6 +5,32 @@ export interface SendResult {
   success: boolean;
   messageId?: string;
   error?: string;
+  /**
+   * Solo con success false. true: esito incerto, il provider potrebbe aver
+   * preso in carico la mail (rete caduta, timeout, errore del server, risposta
+   * illeggibile). Assente o false: rifiuto esplicito, la mail non e' partita.
+   */
+  esitoIncerto?: boolean;
+}
+
+/**
+ * SMTP (nodemailer): rifiuto esplicito solo se il server ha risposto con un
+ * codice 4xx/5xx. Senza codice la connessione si e' interrotta, e puo' essere
+ * successo anche dopo che il messaggio era stato trasmesso: esito incerto.
+ */
+export function esitoIncertoSmtp(err: unknown): boolean {
+  const codice = (err as { responseCode?: unknown } | null)?.responseCode;
+  return !(typeof codice === 'number' && codice >= 400);
+}
+
+/**
+ * Resend: rifiuto esplicito se l'API ha risposto 4xx (dati non validi, chiave,
+ * limite di invii). Senza stato (richiesta non risolta, risposta illeggibile)
+ * o con un 5xx: esito incerto.
+ */
+export function esitoIncertoResend(error: { statusCode?: number | null } | null | undefined): boolean {
+  const stato = error?.statusCode;
+  return !(typeof stato === 'number' && stato >= 400 && stato < 500);
 }
 
 export interface EmailAttachment {
@@ -69,7 +95,7 @@ export class SmtpEmailProvider implements EmailProvider {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[EmailProvider] Errore invio a ${to}: ${message}`);
-      return { success: false, error: message };
+      return { success: false, error: message, esitoIncerto: esitoIncertoSmtp(err) };
     }
   }
 
@@ -87,7 +113,7 @@ export class SmtpEmailProvider implements EmailProvider {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[EmailProvider] Errore invio con allegato a ${to}: ${message}`);
-      return { success: false, error: message };
+      return { success: false, error: message, esitoIncerto: esitoIncertoSmtp(err) };
     }
   }
 }
@@ -115,13 +141,13 @@ export class ResendEmailProvider implements EmailProvider {
       const { data, error } = await this.resend.emails.send({ from: this.from, to, ...(cc ? { cc } : {}), subject, html });
       if (error) {
         console.error(`[Resend] Errore invio a ${to}: ${error.message}`);
-        return { success: false, error: error.message };
+        return { success: false, error: error.message, esitoIncerto: esitoIncertoResend(error) };
       }
       return { success: true, messageId: data?.id };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[Resend] Errore invio a ${to}: ${message}`);
-      return { success: false, error: message };
+      return { success: false, error: message, esitoIncerto: true };
     }
   }
 
@@ -138,13 +164,13 @@ export class ResendEmailProvider implements EmailProvider {
       });
       if (error) {
         console.error(`[Resend] Errore invio con allegato a ${to}: ${error.message}`);
-        return { success: false, error: error.message };
+        return { success: false, error: error.message, esitoIncerto: esitoIncertoResend(error) };
       }
       return { success: true, messageId: data?.id };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[Resend] Errore invio con allegato a ${to}: ${message}`);
-      return { success: false, error: message };
+      return { success: false, error: message, esitoIncerto: true };
     }
   }
 }
@@ -201,7 +227,7 @@ export class PecEmailProvider implements EmailProvider {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[PEC] Errore invio a ${to}: ${message}`);
-      return { success: false, error: message };
+      return { success: false, error: message, esitoIncerto: esitoIncertoSmtp(err) };
     }
   }
 
@@ -220,7 +246,7 @@ export class PecEmailProvider implements EmailProvider {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error(`[PEC] Errore invio con allegato a ${to}: ${message}`);
-      return { success: false, error: message };
+      return { success: false, error: message, esitoIncerto: esitoIncertoSmtp(err) };
     }
   }
 }

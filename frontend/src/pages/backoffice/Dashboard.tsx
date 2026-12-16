@@ -26,6 +26,8 @@ interface ProssimoInvio {
   pronte_ora: number
   mancate: number
   totale_attesa: number
+  /** Inviti al pagamento fermi: un tentativo precedente potrebbe essere arrivato. */
+  sospese?: { id: string; numero_nsm: string; invio: 'INVITO' | 'PROMEMORIA'; causa: string; motivo: string }[]
 }
 
 interface ScontoNuovoNoleggio {
@@ -413,6 +415,23 @@ export default function Dashboard() {
                   )}
                   {v.totale_attesa > v.pratiche && v.mancate === 0 && (
                     <p className="text-xs text-stone mt-2">{v.totale_attesa} in attesa in totale</p>
+                  )}
+                  {/* Fermi finche' il backoffice non sente il cliente: il giro
+                      non rimanda ne' passa al promemoria. */}
+                  {v.sospese && v.sospese.length > 0 && (
+                    <div className="mt-3 border-t border-border pt-2">
+                      <p className="text-xs font-medium text-warn-text">
+                        {v.sospese.length} {v.sospese.length === 1 ? 'sospesa' : 'sospese'}, da verificare
+                      </p>
+                      <ul className="mt-1 space-y-1">
+                        {v.sospese.map(x => (
+                          <li key={x.id} className="text-xs text-stone">
+                            <Link to={`/backoffice/pratiche/${x.id}`} className="font-mono text-graphite hover:underline">{x.numero_nsm}</Link>
+                            {' — '}{x.motivo}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
                   )}
                 </div>
               )

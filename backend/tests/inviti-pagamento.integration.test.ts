@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
 import test from 'node:test';
 import jwt from 'jsonwebtoken';
 import { isolaDaServiziEsterni, verificaIsolamento } from './isolamento-test.js';
@@ -33,7 +34,16 @@ test('inviti al pagamento: termine, pagamenti in corso e link alla pratica', { s
 
   const provider = await import('../src/providers/notification/email.provider.js');
   const inviate: { to: string; subject: string; html: string }[] = [];
+  // Ogni chiamata al provider; `inviate` tiene solo quelle accettate
+  const tentativi: { to: string; subject: string }[] = [];
+  // Come risponde il provider finto, per destinatario (di base: accetta)
+  const comportamento = new Map<string, 'rifiuta' | 'lancia' | 'incerto'>();
   provider.SmtpEmailProvider.prototype.send = async function (to: string, subject: string, html: string) {
+    tentativi.push({ to, subject });
+    const c = comportamento.get(to);
+    if (c === 'lancia') throw new Error('ECONNRESET smtp.fixture.test:587 (eccezione grezza simulata)');
+    if (c === 'rifiuta') return { success: false, error: '550 5.1.1 rifiuto grezzo simulato', esitoIncerto: false };
+    if (c === 'incerto') return { success: false, error: 'Connection closed unexpectedly (simulato)', esitoIncerto: true };
     inviate.push({ to, subject, html });
     return { success: true, messageId: 'finto' };
   };
@@ -51,8 +61,20 @@ test('inviti al pagamento: termine, pagamenti in corso e link alla pratica', { s
   verificaIsolamento(url.href);
   const config = await import('../src/services/config.service.js');
   const { runScheduler, inviaRichiestaPagamento } = await import('../src/services/scheduler.service.js');
+  const { anteprimaScheduler } = await import('../src/services/anteprima-scheduler.service.js');
+
+  // «Prossimi invii» si interroga dalla rotta vera della dashboard
+  const { default: express } = await import('express');
+  const dashboardRoutes = (await import('../src/routes/backoffice-dashboard.routes.js')).default;
+  const app = express();
+  app.use('/api/backoffice/dashboard', dashboardRoutes);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(r => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
   t.after(async () => {
+    server.closeAllConnections();
+    server.close();
     await prisma.$disconnect();
   });
 
@@ -147,6 +169,7 @@ test('inviti al pagamento: termine, pagamenti in corso e link alla pratica', { s
 
   const scheduler = async (iso: string, riferimento = iso) => {
     inviate.length = 0;
+    tentativi.length = 0;
     adesso(iso);
     return runScheduler(new Date(riferimento));
   };
@@ -296,6 +319,151 @@ test('inviti al pagamento: termine, pagamenti in corso e link alla pratica', { s
     const manuale = await inviaRichiestaPagamento(p.id, { operatoreId: backoffice.id });
     assert.equal(manuale.ok, false);
     assert.equal(inviate.length, 0);
+    await chiudiScenario();
+  });
+
+  await t.test('esito del provider: rifiuto riprovato, esito incerto ed ERRORE storico sospesi, promemoria solo dopo un invito accettato', async () => {
+    // A: invito e promemoria accettati.
+    // R: primo invito RIFIUTATO (documentato), riprovato come primo invito.
+    // I: primo invito INCERTO (eccezione): sospesi reinvio e promemoria, anche
+    //    al T-23, finche' il backoffice non lo manda a mano.
+    // H: primo invito in ERRORE storico, senza causa: da verificare.
+    // P: promemoria rifiutato, riprovato. Q: promemoria incerto, sospeso.
+    const [A, R1, I, H, P, Q] = await nuove(nuovaPratica(), nuovaPratica(), nuovaPratica(), nuovaPratica(), nuovaPratica(), nuovaPratica());
+    await prisma.comunicazione.create({
+      data: {
+        contratto_eol_id: H.id, tipo: 'INVITO_PAGAMENTO', canale: 'EMAIL', destinatario: H.cliente.email,
+        oggetto: 'Invito di prima del Sprint 2A', corpo_html: '<p>fixture</p>',
+        data_invio: new Date('2026-12-05T02:00:00Z'), esito_invio: 'ERRORE',
+      },
+    });
+    const tutte = [A, R1, I, H, P, Q];
+    const nome = (id: string) => 'A R I H P Q'.split(' ')[tutte.findIndex(p => p.id === id)]!;
+    const nomi = (ids: Iterable<string>) => [...ids].map(nome).sort();
+    const perEmail = (email: string) => tutte.find(p => p.cliente.email === email)!.id;
+    const esiti = async (id: string) => (await comunicazioni(id)).map(c => `${c.tipo === 'INVITO_PAGAMENTO' ? 'invito' : 'promemoria'} ${c.esito_invio}`);
+    const oggetto = (email: string) => {
+      const m = unicaMailA(email);
+      return /^Promemoria/.test(m.subject) ? 'promemoria' : /Procedi con il pagamento/.test(m.subject) ? 'invito' : m.subject;
+    };
+
+    /**
+     * La stessa notte vista da anteprima, «Prossimi invii» e giro vero: devono
+     * dire la stessa cosa. Restituisce cio' che e' partito, per nome.
+     */
+    const notte = async (iso: string) => {
+      adesso(iso);
+      const a = await anteprimaScheduler(new Date(iso));
+      const sospeseAnteprima = new Map(a.saltate
+        .filter(x => (x.azione === 'INVITO_PAGAMENTO' || x.azione === 'PROMEMORIA_PAGAMENTO')
+          // Le sospensioni; non il termine trascorso o il pagamento gia' fatto
+          && /^(Primo invito al pagamento|Promemoria di pagamento) /.test(x.motivo))
+        .map(x => [x.id, `${x.azione === 'INVITO_PAGAMENTO' ? 'INVITO' : 'PROMEMORIA'} ${x.motivo}`]));
+      const r = await fetch(`${base}/api/backoffice/dashboard/prossimi-invii`, { headers: { 'x-user-id': backoffice.id } });
+      assert.equal(r.status, 200);
+      const voce = ((await r.json()) as { invii: { tipo: string; totale_attesa: number; sospese?: { id: string; invio: string; motivo: string }[] }[] })
+        .invii.find(v => v.tipo === 'INVITO_PAGAMENTO');
+      const sospeseDashboard = new Map((voce?.sospese ?? []).map(x => [x.id, `${x.invio} ${x.motivo}`]));
+      // Stesse pratiche sospese, con lo stesso motivo; stessi primi inviti da fare
+      assert.deepEqual(sospeseDashboard, sospeseAnteprima, 'anteprima e «Prossimi invii» concordano sulle sospese');
+      assert.equal(voce?.totale_attesa ?? 0, a.inviti_pagamento.length, 'anteprima e «Prossimi invii» concordano sui primi inviti');
+
+      const report = await scheduler(iso);
+      // Il giro vero tenta esattamente cio' che l'anteprima prevedeva
+      assert.deepEqual(nomi(tentativi.filter(m => /^Riacquisto|^Promemoria/.test(m.subject)).map(m => perEmail(m.to))),
+        nomi([...a.inviti_pagamento, ...a.promemoria_pagamento].map(x => x.id)));
+      assert.equal(report.inviti_pagamento_sospesi_esito_incerto + report.inviti_pagamento_da_verificare, sospeseAnteprima.size);
+      assert.equal(report.errori.length, 0);
+      return {
+        inviti: nomi(a.inviti_pagamento.map(x => x.id)),
+        promemoria: nomi(a.promemoria_pagamento.map(x => x.id)),
+        sospese: Object.fromEntries([...sospeseAnteprima].map(([id, m]) => [nome(id), m])),
+        conti: {
+          inviati: report.inviti_pagamento_inviati, rifiutati: report.inviti_pagamento_rifiutati,
+          incerti: report.inviti_pagamento_esito_incerto,
+          sospesi_incerto: report.inviti_pagamento_sospesi_esito_incerto, da_verificare: report.inviti_pagamento_da_verificare,
+        },
+      };
+    };
+
+    // ─── 06/12 (T-26): primi inviti ───
+    comportamento.set(R1.cliente.email, 'rifiuta');
+    comportamento.set(I.cliente.email, 'lancia');
+    const n1 = await notte('2026-12-06T09:00:00Z');
+    assert.deepEqual(n1.inviti, ['A', 'I', 'P', 'Q', 'R']);
+    assert.deepEqual(Object.keys(n1.sospese), ['H']);
+    assert.match(n1.sospese.H!, /^INVITO Primo invito al pagamento in errore il 05\/12\/2026, senza causa registrata/);
+    assert.deepEqual(n1.conti, { inviati: 3, rifiutati: 1, incerti: 1, sospesi_incerto: 0, da_verificare: 1 });
+    assert.deepEqual(await esiti(R1.id), ['invito RIFIUTATO']);
+    assert.deepEqual(await esiti(I.id), ['invito INCERTO']);
+    assert.deepEqual(await esiti(H.id), ['invito ERRORE'], 'nessun nuovo invio a H');
+    for (const p of [R1, I]) {
+      const audit = await prisma.audit_Event.findMany({ where: { contratto_eol_id: p.id } });
+      assert.ok(audit.every(e => !/ECONNRESET|grezz|smtp\.fixture/.test(e.dati_json)), 'nessun errore grezzo nell\'audit');
+    }
+    const auditInvio = async (id: string) => JSON.parse((await prisma.audit_Event.findFirstOrThrow({
+      where: { contratto_eol_id: id, azione: 'INVITO_PAGAMENTO_INVIATO' }, orderBy: { timestamp: 'desc' },
+    })).dati_json) as { esito: string; causa?: string };
+    assert.deepEqual(await auditInvio(R1.id).then(({ esito, causa }) => ({ esito, causa })), { esito: 'RIFIUTATO', causa: 'RIFIUTO_PROVIDER' });
+    assert.deepEqual(await auditInvio(I.id).then(({ esito, causa }) => ({ esito, causa })), { esito: 'INCERTO', causa: 'ECCEZIONE_PROVIDER' });
+
+    // ─── 07/12 (T-25): il rifiuto documentato si riprova come primo invito; I sospesa ───
+    comportamento.clear();
+    const n2 = await notte('2026-12-07T09:00:00Z');
+    assert.deepEqual(n2, {
+      inviti: ['R'], promemoria: [],
+      sospese: { H: n1.sospese.H, I: n2.sospese.I },
+      conti: { inviati: 1, rifiutati: 0, incerti: 0, sospesi_incerto: 1, da_verificare: 1 },
+    });
+    assert.match(n2.sospese.I!, /^INVITO Primo invito al pagamento con esito incerto il 06\/12\/2026: .*Sospesi reinvio e promemoria/);
+    assert.equal(oggetto(R1.cliente.email), 'invito', 'di nuovo il primo invito, non il promemoria');
+
+    // ─── 09/12 (T-23): promemoria solo a chi ha un primo invito accettato ───
+    comportamento.set(P.cliente.email, 'rifiuta');
+    comportamento.set(Q.cliente.email, 'lancia');
+    const n3 = await notte('2026-12-09T09:00:00Z');
+    assert.deepEqual(n3, {
+      inviti: [], promemoria: ['A', 'P', 'Q', 'R'],
+      sospese: { H: n1.sospese.H, I: n2.sospese.I },
+      conti: { inviati: 2, rifiutati: 1, incerti: 1, sospesi_incerto: 1, da_verificare: 1 },
+    });
+    assert.equal(mailA(I.cliente.email).length, 0, 'I: niente promemoria con un primo invito incerto');
+    assert.equal(mailA(H.cliente.email).length, 0, 'H: niente promemoria con un ERRORE storico');
+    assert.equal(oggetto(A.cliente.email), 'promemoria');
+
+    // ─── 10/12: il backoffice sente I e manda la richiesta a mano (accettata) ───
+    comportamento.clear();
+    adesso('2026-12-10T08:00:00Z');
+    assert.deepEqual(await inviaRichiestaPagamento(I.id, { operatoreId: backoffice.id }), { ok: true, ambiente: 'LIVE', link_riemesso: false });
+    // Notte del 10/12: P riprova il promemoria rifiutato; Q (promemoria
+    // incerto) sospesa; I ha il primo invito accettato oggi, promemoria domani
+    const n4 = await notte('2026-12-10T09:00:00Z');
+    assert.deepEqual(n4, {
+      inviti: [], promemoria: ['P'],
+      sospese: { H: n1.sospese.H, Q: n4.sospese.Q },
+      conti: { inviati: 1, rifiutati: 0, incerti: 0, sospesi_incerto: 1, da_verificare: 1 },
+    });
+    assert.match(n4.sospese.Q!, /^PROMEMORIA Promemoria di pagamento con esito incerto il 09\/12\/2026/);
+
+    // ─── 11/12 (T-21, ultimo giorno): promemoria a I ───
+    const n5 = await notte('2026-12-11T09:00:00Z');
+    assert.deepEqual(n5, {
+      inviti: [], promemoria: ['I'],
+      sospese: { H: n1.sospese.H, Q: n4.sospese.Q },
+      conti: { inviati: 1, rifiutati: 0, incerti: 0, sospesi_incerto: 1, da_verificare: 1 },
+    });
+
+    // ─── 12/12: termine per pagare trascorso, il motivo e' quello ───
+    const n6 = await notte('2026-12-12T09:00:00Z');
+    assert.deepEqual(n6.sospese, {}, 'dopo il termine nessuna sospensione: non partirebbe comunque nulla');
+    assert.equal(n6.conti.inviati, 0);
+
+    assert.deepEqual(await esiti(A.id), ['invito INVIATO', 'promemoria INVIATO']);
+    assert.deepEqual(await esiti(R1.id), ['invito RIFIUTATO', 'invito INVIATO', 'promemoria INVIATO']);
+    assert.deepEqual(await esiti(I.id), ['invito INCERTO', 'invito INVIATO', 'promemoria INVIATO']);
+    assert.deepEqual(await esiti(H.id), ['invito ERRORE']);
+    assert.deepEqual(await esiti(P.id), ['invito INVIATO', 'promemoria RIFIUTATO', 'promemoria INVIATO']);
+    assert.deepEqual(await esiti(Q.id), ['invito INVIATO', 'promemoria INCERTO']);
     await chiudiScenario();
   });
 });

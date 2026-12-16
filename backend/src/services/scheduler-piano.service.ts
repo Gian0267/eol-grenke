@@ -104,7 +104,9 @@ export type ContatoreSalto =
   | 'silenzio_sospesi_termine_da_verificare'
   | 'silenzio_evitati_scelta_arrivata'
   | 'silenzio_sospesi_nuovo_noleggio'
-  | 'inviti_pagamento_saltati';
+  | 'inviti_pagamento_saltati'
+  | 'inviti_pagamento_sospesi_esito_incerto'
+  | 'inviti_pagamento_da_verificare';
 
 export interface AzioneSaltata<P> {
   fase: FaseGiro;
@@ -278,6 +280,92 @@ export async function pianificaPraticheSenzaScelta(
   return piano;
 }
 
+// ─── Inviti al pagamento: a che punto e' la pratica ──────────────────────
+
+/** Tipi di comunicazione dell'invito al pagamento e del suo promemoria. */
+export const TIPI_INVITO_PAGAMENTO = ['INVITO_PAGAMENTO', 'INVITO_PAGAMENTO_PROMEMORIA'];
+
+export interface TentativoInvito { tipo: string; esito_invio: string; data_invio: Date }
+
+/**
+ * A che punto sono gli inviti al pagamento di una pratica, letti dallo storico.
+ * Unico punto di decisione per il giro notturno, la sua anteprima e
+ * «Prossimi invii».
+ *
+ * Esiti delle comunicazioni (Sprint 2A):
+ *  - INVIATO: accettato dal provider;
+ *  - RIFIUTATO: rifiuto esplicito documentato (risposta 4xx/5xx del server
+ *    di posta, 4xx di Resend): la mail non e' partita e si puo' riprovare;
+ *  - INCERTO: eccezione, rete caduta, timeout, errore del server: la mail
+ *    potrebbe essere arrivata;
+ *  - ERRORE (e ogni altro valore): tentativo registrato prima che si
+ *    distinguesse il rifiuto dal timeout; non si sa se e' arrivata.
+ *
+ * Regole: si passa al promemoria solo dopo un primo invito INVIATO. Un
+ * tentativo che potrebbe essere arrivato (INCERTO o ERRORE storico) sospende
+ * sia il reinvio sia il promemoria: decide il backoffice, dopo aver sentito il
+ * cliente, con «Richiesta di pagamento» (un invio accettato sblocca il giro).
+ * Solo i rifiuti documentati si riprovano in automatico.
+ */
+export type StatoInvitiPagamento =
+  | { fase: 'PRIMO_INVITO'; rifiutati: number }
+  | { fase: 'PROMEMORIA'; primoInvitoIl: Date }
+  | { fase: 'COMPLETATO' }
+  | {
+      fase: 'SOSPESO';
+      /** L'invio che resta fermo. */
+      invio: 'INVITO' | 'PROMEMORIA';
+      causa: 'ESITO_INCERTO' | 'ERRORE_DA_VERIFICARE';
+      motivo: string;
+    };
+
+const giornoIt = (d: Date) => d.toLocaleDateString('it-IT', { timeZone: 'Europe/Rome', day: '2-digit', month: '2-digit', year: 'numeric' });
+
+function sospensione(invio: 'INVITO' | 'PROMEMORIA', tentativi: TentativoInvito[]): StatoInvitiPagamento | null {
+  const cosa = invio === 'INVITO' ? 'Primo invito al pagamento' : 'Promemoria di pagamento';
+  const ultimo = (xs: TentativoInvito[]) => xs.reduce((a, b) => (b.data_invio > a.data_invio ? b : a));
+  const incerti = tentativi.filter(t => t.esito_invio === 'INCERTO');
+  if (incerti.length) {
+    return {
+      fase: 'SOSPESO', invio, causa: 'ESITO_INCERTO',
+      motivo: `${cosa} con esito incerto il ${giornoIt(ultimo(incerti).data_invio)}: il servizio di posta non ha risposto e la mail potrebbe essere arrivata. `
+        + 'Sospesi reinvio e promemoria: verifica con il cliente, poi «Richiesta di pagamento»',
+    };
+  }
+  const storici = tentativi.filter(t => !['INVIATO', 'RIFIUTATO', 'INCERTO'].includes(t.esito_invio));
+  if (storici.length) {
+    return {
+      fase: 'SOSPESO', invio, causa: 'ERRORE_DA_VERIFICARE',
+      motivo: `${cosa} in errore il ${giornoIt(ultimo(storici).data_invio)}, senza causa registrata: non si sa se il servizio di posta l'ha rifiutato o se e' andato in timeout. `
+        + 'Da verificare: sentito il cliente, «Richiesta di pagamento»',
+    };
+  }
+  return null;
+}
+
+export function statoInvitiPagamento(storico: TentativoInvito[]): StatoInvitiPagamento {
+  const inviti = storico.filter(c => c.tipo === 'INVITO_PAGAMENTO');
+  const promemoria = storico.filter(c => c.tipo === 'INVITO_PAGAMENTO_PROMEMORIA');
+  const invitiAccettati = inviti.filter(c => c.esito_invio === 'INVIATO');
+  if (invitiAccettati.length === 0) {
+    return sospensione('INVITO', inviti)
+      ?? { fase: 'PRIMO_INVITO', rifiutati: inviti.filter(c => c.esito_invio === 'RIFIUTATO').length };
+  }
+  if (promemoria.some(c => c.esito_invio === 'INVIATO')) return { fase: 'COMPLETATO' };
+  return sospensione('PROMEMORIA', promemoria) ?? {
+    fase: 'PROMEMORIA',
+    primoInvitoIl: invitiAccettati.reduce((a, b) => (b.data_invio > a.data_invio ? b : a)).data_invio,
+  };
+}
+
+/** Lo storico che serve a statoInvitiPagamento, per una pratica. */
+export async function leggiTentativiInvito(db: Db, contrattoId: string): Promise<TentativoInvito[]> {
+  return db.comunicazione.findMany({
+    where: { contratto_eol_id: contrattoId, tipo: { in: TIPI_INVITO_PAGAMENTO } },
+    select: { tipo: true, esito_invio: true, data_invio: true },
+  });
+}
+
 /**
  * Riacquisti: primo invito al pagamento (dal T-26) e promemoria (dal T-23),
  * con il controllo dello Sprint 1B uguale per entrambi.
@@ -302,29 +390,27 @@ export async function pianificaPagamenti(
     if (giorni > regole.giorniInvito) continue;
 
     // Quale invio toccherebbe oggi: il primo invito (dal T-26) oppure il
-    // promemoria (dal T-23), mai lo stesso giorno del primo invito.
-    const giaInvitato = await db.comunicazione.findFirst({
-      where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO' },
-      select: { id: true },
-    });
-    let promemoria = false;
-    if (giaInvitato) {
-      if (giorni > regole.giorniPromemoria) continue;
-      if (await db.comunicazione.findFirst({
-        where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO_PROMEMORIA' },
-        select: { id: true },
-      })) continue;
-      if (await db.comunicazione.findFirst({
-        where: { contratto_eol_id: pratica.id, tipo: 'INVITO_PAGAMENTO', data_invio: { gte: inizioGiornata } },
-        select: { id: true },
-      })) continue;
-      promemoria = true;
-    }
+    // promemoria (dal T-23), mai lo stesso giorno del primo invito accettato.
+    const stato = statoInvitiPagamento(await leggiTentativiInvito(db, pratica.id));
+    if (stato.fase === 'COMPLETATO') continue;
+    const promemoria = stato.fase === 'PROMEMORIA' || (stato.fase === 'SOSPESO' && stato.invio === 'PROMEMORIA');
+    // Il promemoria (o la sua sospensione) conta solo dal T-23
+    if (promemoria && giorni > regole.giorniPromemoria) continue;
+    if (stato.fase === 'PROMEMORIA' && stato.primoInvitoIl >= inizioGiornata) continue;
     const fase: FaseGiro = promemoria ? 'PROMEMORIA_PAGAMENTO' : 'INVITO_PAGAMENTO';
 
     const motivo = await motivoPerNonInvitare(pratica, oggi, db);
     if (motivo) {
       piano.saltate.push({ fase, pratica, motivo, contatore: 'inviti_pagamento_saltati' });
+      continue;
+    }
+    // Termine, bonifico e pagamento vengono prima: se non si manderebbe
+    // comunque nulla, la sospensione non e' il motivo.
+    if (stato.fase === 'SOSPESO') {
+      piano.saltate.push({
+        fase, pratica, motivo: stato.motivo,
+        contatore: stato.causa === 'ESITO_INCERTO' ? 'inviti_pagamento_sospesi_esito_incerto' : 'inviti_pagamento_da_verificare',
+      });
       continue;
     }
 

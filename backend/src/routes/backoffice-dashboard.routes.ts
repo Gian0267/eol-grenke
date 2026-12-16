@@ -3,6 +3,9 @@ import { STATI_DA_INCASSARE } from './backoffice-advanced.routes.js';
 import { AuthenticatedRequest, ambienteVista, verifyBackofficeToken } from '../middleware/auth.middleware.js';
 import { prisma } from '../lib/db.js';
 import { STATI_SENZA_SCELTA, whereNuovoNoleggioDaVerificare, whereTermineDaVerificare } from '../services/termine-scelta.service.js';
+import {
+  diffDays as giorniDelGiro, leggiTentativiInvito, motivoPerNonInvitare, statoInvitiPagamento,
+} from '../services/scheduler-piano.service.js';
 
 const router = Router();
 
@@ -172,6 +175,8 @@ router.get('/prossimi-invii', async (req: AuthenticatedRequest, res: Response) =
     type Voce = {
       tipo: string; etichetta: string; soglia: number; manuale: boolean;
       data: string | null; pratiche: number; pronte_ora: number; mancate: number; totale_attesa: number;
+      /** Inviti al pagamento fermi per un tentativo che potrebbe essere arrivato, con il motivo. */
+      sospese?: { id: string; numero_nsm: string; invio: 'INVITO' | 'PROMEMORIA'; causa: string; motivo: string }[];
     };
     const voci: Voce[] = [];
 
@@ -238,22 +243,39 @@ router.get('/prossimi-invii', async (req: AuthenticatedRequest, res: Response) =
     }
 
     // --- Invito al pagamento (soglia "entro", quindi recupera i ritardi) ---
+    // Stessa decisione del giro notturno e della sua anteprima
+    // (statoInvitiPagamento, motivoPerNonInvitare): un rifiuto documentato e'
+    // ancora da inviare; un tentativo con esito incerto, o un ERRORE storico
+    // senza causa, sospende invito e promemoria e compare con il motivo.
     const sogliaPagamento = await configService.getNumero('timeline.pagamento_riacquisto', 26);
-    const daPagare = await prisma.contratto_EOL.findMany({
-      where: {
-        stato: { in: ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'] },
-        ambiente,
-        comunicazioni: { none: { tipo: 'INVITO_PAGAMENTO' } },
-      },
-      select: { data_scadenza: true },
+    const sogliaPromemoria = await configService.getNumero('timeline.invito_pagamento_promemoria', 23);
+    const inRiacquisto = await prisma.contratto_EOL.findMany({
+      where: { stato: { in: ['DECISIONE_RIACQUISTO', 'DECISIONE_RIACQUISTO_IN_CORSO'] }, ambiente },
+      select: { id: true, contratto_nsm_id: true, data_scadenza: true, deroga_termine_pagamento_giorno: true },
+      orderBy: { data_scadenza: 'asc' },
     });
+    const adesso = new Date();
+    const daPagare: { data_scadenza: Date | null }[] = [];
+    const sospese: NonNullable<Voce['sospese']> = [];
+    for (const p of inRiacquisto) {
+      // Termine trascorso, bonifico dichiarato, pagamento completato: non parte nulla
+      if (await motivoPerNonInvitare(p, adesso, prisma)) continue;
+      const stato = statoInvitiPagamento(await leggiTentativiInvito(prisma, p.id));
+      if (stato.fase === 'PRIMO_INVITO') daPagare.push(p);
+      else if (stato.fase === 'SOSPESO') {
+        // Il promemoria fermo conta, come nel giro, solo dal suo giorno
+        if (stato.invio === 'PROMEMORIA' && (!p.data_scadenza || giorniDelGiro(p.data_scadenza, adesso) > sogliaPromemoria)) continue;
+        sospese.push({ id: p.id, numero_nsm: p.contratto_nsm_id, invio: stato.invio, causa: stato.causa, motivo: stato.motivo });
+      }
+    }
     voci.push({
       tipo: 'INVITO_PAGAMENTO', etichetta: 'Richiesta di pagamento',
       soglia: sogliaPagamento, manuale: false,
       ...prossimoBlocco(daPagare, sogliaPagamento, true),
+      sospese,
     });
 
-    res.json({ invii: voci.filter(v => v.pratiche > 0 || v.mancate > 0) });
+    res.json({ invii: voci.filter(v => v.pratiche > 0 || v.mancate > 0 || (v.sospese?.length ?? 0) > 0) });
   } catch (err) {
     console.error('[prossimi-invii] Errore:', err);
     res.status(500).json({ error: 'Errore interno' });
