@@ -413,6 +413,17 @@ export default function PraticaDettaglio() {
     }
   }
 
+  // Se la mail non parte la modale resta aperta: si ricaricano il link (puo'
+  // essere appena stato riemesso) e la pratica (il tentativo fallito e' nello
+  // storico), cosi' l'operatore vede cio' che c'e' davvero.
+  async function mandaRichiestaPagamento(promemoria: boolean) {
+    const ok = await doAction(`/api/backoffice/pratiche-dettaglio/${id}/invito-pagamento`, promemoria ? { promemoria: true } : undefined);
+    if (!ok) {
+      await caricaLinkPagamento();
+      await loadPratica();
+    }
+  }
+
   async function copiaLinkPagamento() {
     if (!linkPagamento) return;
     try {
@@ -1163,14 +1174,14 @@ export default function PraticaDettaglio() {
           </button>
           <button
             disabled={actionLoading}
-            onClick={() => doAction(`/api/backoffice/pratiche-dettaglio/${id}/invito-pagamento`, { promemoria: true })}
+            onClick={() => mandaRichiestaPagamento(true)}
             className="px-4 py-2 text-sm rounded-lg border border-border hover:bg-paper disabled:opacity-50"
           >
             Manda il promemoria
           </button>
           <button
             disabled={actionLoading}
-            onClick={() => doAction(`/api/backoffice/pratiche-dettaglio/${id}/invito-pagamento`)}
+            onClick={() => mandaRichiestaPagamento(false)}
             className="px-4 py-2 text-sm rounded-lg bg-flex text-white hover:bg-flex-dark disabled:opacity-50 flex items-center gap-2"
           >
             {actionLoading && <Loader2 className="w-4 h-4 animate-spin" />}

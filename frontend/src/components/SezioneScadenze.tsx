@@ -284,7 +284,7 @@ export default function SezioneScadenze({
       {riga(
         'Apertura del pagamento',
         s.apertura_pagamento.anticipata_il ? `anticipata il ${mostra(s.apertura_pagamento.anticipata_il)}` : `dal ${mostra(s.apertura_pagamento.dal_giorno)}`,
-        s.apertura_pagamento.anticipata_il ? 'dalla richiesta di pagamento del backoffice' : 'T-26 dalla scadenza',
+        s.apertura_pagamento.anticipata_il ? 'aperta da «Richiesta di pagamento»: non indica che la mail sia arrivata, vedi lo storico' : 'T-26 dalla scadenza',
         null,
       )}
 

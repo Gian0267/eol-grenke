@@ -742,9 +742,20 @@ router.post('/pratiche-dettaglio/:id/invito-pagamento', async (req: Authenticate
       promemoria: promemoria === true,
       forza: forza === true,
       operatoreId: (req.user as any)?.id,
+      operatoreRuolo: ruolo,
     });
 
-    if (!esito.ok) { res.status(400).json({ error: esito.errore }); return; }
+    // Successo solo se il provider ha accettato la mail. Un invio fallito e'
+    // un errore del servizio di posta, non della richiesta: 424 (dipendenza
+    // fallita) e non 5xx, che il proxy di Hostinger potrebbe sostituire con
+    // una sua pagina. Il tentativo e' gia' registrato nello storico e nell'audit.
+    if (!esito.ok) {
+      res.status(esito.invio_fallito ? 424 : 400).json({
+        error: esito.errore,
+        ...(esito.invio_fallito ? { invio_fallito: true, link_riemesso: esito.link_riemesso === true } : {}),
+      });
+      return;
+    }
 
     const che = promemoria === true ? 'Promemoria di pagamento inviato' : 'Richiesta di pagamento inviata';
     res.json({
@@ -753,7 +764,8 @@ router.post('/pratiche-dettaglio/:id/invito-pagamento', async (req: Authenticate
     });
   } catch (err) {
     console.error('[invito-pagamento] Errore:', err);
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Errore interno' });
+    // Il testo grezzo resta nel log: all'operatore un messaggio comprensibile
+    res.status(500).json({ error: 'Errore interno: la richiesta di pagamento non e\' stata completata. Controlla lo storico della pratica prima di riprovare.' });
   }
 });
 

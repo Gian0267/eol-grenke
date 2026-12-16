@@ -38,7 +38,14 @@ test('pagamento dopo il termine ordinario con deroga del backoffice', { skip: !d
   // Ogni email finisce qui; i provider veri falliscono se mai raggiunti.
   const provider = await import('../src/providers/notification/email.provider.js');
   const inviate: { to: string; subject: string; html: string }[] = [];
+  // Il provider finto accetta, rifiuta (come fanno SMTP e Resend) o lancia;
+  // `alMomentoDellInvio` guarda il database mentre la mail sta partendo.
+  let modoEmail: 'accetta' | 'rifiuta' | 'lancia' = 'accetta';
+  let alMomentoDellInvio: (() => Promise<void>) | null = null;
   const finto = async function (to: string, subject: string, html: string) {
+    await alMomentoDellInvio?.();
+    if (modoEmail === 'lancia') throw new Error('ECONNRESET smtp.fixture.test:587 (errore grezzo simulato)');
+    if (modoEmail === 'rifiuta') return { success: false, error: '451 4.3.0 rifiuto grezzo simulato' };
     inviate.push({ to, subject, html });
     return { success: true, messageId: 'finto' };
   };
@@ -416,6 +423,144 @@ test('pagamento dopo il termine ordinario con deroga del backoffice', { skip: !d
     assert.equal(inizia.status, 400, JSON.stringify(inizia.body));
     assert.equal((await leggi(F.id)).stato, 'SILENZIO_PERDITA_DEFINITIVA');
     assert.equal(inviate.length, n);
+  });
+
+  await t.test('errore del provider: link nuovo salvato e tracciato prima dell\'invio, esito registrato, successo solo se accettato', async () => {
+    adesso(OGGI);
+    // Log del processo raccolti: il token non deve comparire
+    const righeLog: string[] = [];
+    for (const livello of ['log', 'warn', 'error', 'info'] as const) {
+      const originale = console[livello];
+      t.mock.method(console, livello, (...args: unknown[]) => { righeLog.push(args.map(String).join(' ')); originale(...args); });
+    }
+    /** Pratica in riacquisto con un link valido fino a fine 17/12, piu' corto della finestra (deroga al 18/12). */
+    const preparata = async () => {
+      const p = await pratica();
+      await decisioneManuale(p.id);
+      await modifica(p.id, { azione: 'DEROGA', voce: 'TERMINE_PAGAMENTO', giorno: '2026-12-17' });
+      await modifica(p.id, { azione: 'RIEMISSIONE_LINK' });
+      const v1 = (await leggi(p.id)).token_accesso_cliente!;
+      await modifica(p.id, { azione: 'DEROGA', voce: 'TERMINE_PAGAMENTO', giorno: '2026-12-18' });
+      assert.equal((await leggi(p.id)).token_accesso_cliente, v1, 'la deroga non riemette');
+      return { p, v1 };
+    };
+    const conteggi = async (id: string) => ({
+      riemissioni: await prisma.scadenza_Modifica.count({ where: { contratto_eol_id: id, voce: 'LINK_CLIENTE' } }),
+      audit_riemissioni: await prisma.audit_Event.count({ where: { contratto_eol_id: id, azione: 'LINK_CLIENTE_RIEMESSO' } }),
+    });
+    const ultimoAudit = async (id: string, azione: string) => JSON.parse((await prisma.audit_Event.findMany({
+      where: { contratto_eol_id: id, azione }, orderBy: { timestamp: 'desc' },
+    })).find(e => azione !== 'MODIFICA_BACKOFFICE' || JSON.parse(e.dati_json).sotto_azione === 'INVITO_PAGAMENTO_MANUALE')!.dati_json);
+    const comunicazioni = (id: string) => prisma.comunicazione.findMany({
+      where: { contratto_eol_id: id, tipo: 'INVITO_PAGAMENTO' }, orderBy: { created_at: 'asc' }, select: { esito_invio: true, corpo_html: true },
+    });
+    /** Che cosa c'e' nel database mentre la mail parte. */
+    const osserva = (id: string, v1: string) => {
+      const visto: { token_nuovo_salvato?: boolean; riemissione_tracciata?: number } = {};
+      alMomentoDellInvio = async () => {
+        visto.token_nuovo_salvato = (await leggi(id)).token_accesso_cliente !== v1;
+        visto.riemissione_tracciata = (await conteggi(id)).audit_riemissioni;
+      };
+      return visto;
+    };
+    const usabile = async (token: string) => {
+      const area = await chiama('GET', '/api/cliente/pratica', { token });
+      return area.status === 200 && (await statoCliente(token)).body.stato === 'PAGAMENTO_DISPONIBILE';
+    };
+
+    // ─── Rifiuto esplicito del provider ───
+    const R = await preparata();
+    const primaR = await conteggi(R.p.id);
+    const vistoR = osserva(R.p.id, R.v1);
+    modoEmail = 'rifiuta';
+    const rifiuto = await richiestaPagamento(R.p.id);
+    modoEmail = 'accetta'; alMomentoDellInvio = null;
+    assert.equal(rifiuto.status, 424, JSON.stringify(rifiuto.body));
+    assert.equal(rifiuto.body.invio_fallito, true);
+    assert.equal(rifiuto.body.link_riemesso, true);
+    assert.match(rifiuto.body.error, /La mail non e' partita: il servizio di posta ha rifiutato l'invio/);
+    assert.doesNotMatch(rifiuto.body.error, /451|grezzo/, 'niente errore grezzo all\'operatore');
+    assert.deepEqual(vistoR, { token_nuovo_salvato: true, riemissione_tracciata: primaR.audit_riemissioni + 1 }, 'link e audit salvati prima dell\'invio');
+    const v2 = (await leggi(R.p.id)).token_accesso_cliente!;
+    assert.notEqual(v2, R.v1);
+    assert.equal(scadeIl(v2), FINE_18_12);
+    assert.deepEqual(await conteggi(R.p.id), { riemissioni: primaR.riemissioni + 1, audit_riemissioni: primaR.audit_riemissioni + 1 });
+    const evRiemesso = await prisma.audit_Event.findFirstOrThrow({ where: { contratto_eol_id: R.p.id, azione: 'LINK_CLIENTE_RIEMESSO' }, orderBy: { timestamp: 'desc' } });
+    assert.ok(!evRiemesso.dati_json.includes(v2) && !evRiemesso.dati_json.includes(R.v1), 'il token non finisce nell\'audit');
+    assert.equal(JSON.parse(evRiemesso.dati_json).valore_nuovo, FINE_18_12);
+    // Storico e audit del tentativo fallito
+    assert.deepEqual((await comunicazioni(R.p.id)).map(c => c.esito_invio), ['ERRORE']);
+    assert.deepEqual(
+      (({ esito, causa }) => ({ esito, causa }))(await ultimoAudit(R.p.id, 'INVITO_PAGAMENTO_INVIATO')),
+      { esito: 'ERRORE', causa: 'RIFIUTO_PROVIDER' },
+    );
+    const manualeR = await ultimoAudit(R.p.id, 'MODIFICA_BACKOFFICE');
+    assert.equal(manualeR.esito_invio, 'ERRORE');
+    assert.equal(manualeR.causa, 'RIFIUTO_PROVIDER');
+    assert.equal(manualeR.link_riemesso, true);
+    // Il link nuovo e' disponibile, il precedente vale fino alla sua scadenza
+    assert.equal((await linkPagamento(R.p.id)).body.link, `https://eol.example.test/pratica/${v2}/riacquisto`);
+    assert.equal(await usabile(v2), true);
+    assert.equal(await usabile(R.v1), true);
+    // La finestra aperta non e' una prova d'invio: la scheda non dice "gia' partita"
+    assert.ok((await leggi(R.p.id)).pagamento_anticipato_il, 'il pagamento e\' aperto per il cliente');
+    const scheda = await chiama('GET', `/api/backoffice/pratiche-dettaglio/${R.p.id}`, { utente: backoffice.id });
+    assert.equal(scheda.body.invito_pagamento_inviato, null);
+
+    // ─── Nuovo tentativo dopo il rifiuto: stesso link, nessuna altra riemissione ───
+    const n = inviate.length;
+    const secondo = await richiestaPagamento(R.p.id);
+    assert.equal(secondo.status, 200, JSON.stringify(secondo.body));
+    assert.equal(inviate.length, n + 1);
+    assert.equal(tokenNelLink(inviate[n]!.html), v2, 'riusa il link riemesso al primo tentativo');
+    assert.equal((await leggi(R.p.id)).token_accesso_cliente, v2);
+    assert.deepEqual(await conteggi(R.p.id), { riemissioni: primaR.riemissioni + 1, audit_riemissioni: primaR.audit_riemissioni + 1 });
+    assert.deepEqual((await comunicazioni(R.p.id)).map(c => c.esito_invio), ['ERRORE', 'INVIATO']);
+    const manualeR2 = await ultimoAudit(R.p.id, 'MODIFICA_BACKOFFICE');
+    assert.equal(manualeR2.esito_invio, 'INVIATO');
+    assert.equal(manualeR2.link_riemesso, false);
+    assert.equal(await usabile(R.v1), true, 'il precedente vale ancora fino a fine 17/12');
+    assert.ok((await chiama('GET', `/api/backoffice/pratiche-dettaglio/${R.p.id}`, { utente: backoffice.id })).body.invito_pagamento_inviato);
+
+    // ─── Eccezione del provider ───
+    const E = await preparata();
+    const primaE = await conteggi(E.p.id);
+    const vistoE = osserva(E.p.id, E.v1);
+    modoEmail = 'lancia';
+    const eccezione = await richiestaPagamento(E.p.id);
+    modoEmail = 'accetta'; alMomentoDellInvio = null;
+    assert.equal(eccezione.status, 424, JSON.stringify(eccezione.body));
+    assert.match(eccezione.body.error, /il servizio di posta non ha risposto/);
+    assert.doesNotMatch(eccezione.body.error, /ECONNRESET|grezzo|smtp\.fixture/);
+    assert.deepEqual(vistoE, { token_nuovo_salvato: true, riemissione_tracciata: primaE.audit_riemissioni + 1 });
+    const v2e = (await leggi(E.p.id)).token_accesso_cliente!;
+    assert.deepEqual((await comunicazioni(E.p.id)).map(c => c.esito_invio), ['ERRORE']);
+    assert.equal((await ultimoAudit(E.p.id, 'INVITO_PAGAMENTO_INVIATO')).causa, 'ECCEZIONE_PROVIDER');
+    const manualeE = await ultimoAudit(E.p.id, 'MODIFICA_BACKOFFICE');
+    assert.equal(manualeE.esito_invio, 'ERRORE');
+    assert.equal(manualeE.causa, 'ECCEZIONE_PROVIDER');
+    assert.ok(!JSON.stringify(manualeE).includes('ECONNRESET'), 'niente errore grezzo nell\'audit');
+    assert.equal(await usabile(v2e), true);
+    assert.equal(await usabile(E.v1), true);
+
+    // ─── Invio accettato con link nuovo ───
+    const A = await preparata();
+    const primaA = await conteggi(A.p.id);
+    const nA = inviate.length;
+    const accettato = await richiestaPagamento(A.p.id);
+    assert.equal(accettato.status, 200, JSON.stringify(accettato.body));
+    assert.match(accettato.body.messaggio, /Richiesta di pagamento inviata/);
+    const v2a = (await leggi(A.p.id)).token_accesso_cliente!;
+    assert.notEqual(v2a, A.v1);
+    assert.equal(tokenNelLink(inviate[nA]!.html), v2a);
+    assert.deepEqual(await conteggi(A.p.id), { riemissioni: primaA.riemissioni + 1, audit_riemissioni: primaA.audit_riemissioni + 1 });
+    assert.deepEqual((await comunicazioni(A.p.id)).map(c => c.esito_invio), ['INVIATO']);
+    assert.equal((await ultimoAudit(A.p.id, 'MODIFICA_BACKOFFICE')).esito_invio, 'INVIATO');
+
+    // Nessun token nei log del processo
+    for (const tok of [R.v1, v2, E.v1, v2e, A.v1, v2a]) {
+      assert.ok(!righeLog.some(r => r.includes(tok)), 'token nei log');
+    }
   });
 
   await t.test('audit: il percorso dell\'operatore resta tracciato, catena integra', async () => {

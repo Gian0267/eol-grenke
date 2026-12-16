@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken';
 import { readFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { emailProviderPerAmbiente } from '../providers/notification/email.provider.js';
+import { emailProviderPerAmbiente, type SendResult } from '../providers/notification/email.provider.js';
 import { registraEvento } from './audit.service.js';
 import { monitorTick } from './mail-monitor.service.js';
 import { prisma } from '../lib/db.js';
@@ -637,14 +637,31 @@ async function segnalaInvitoBloccato(pratica: any, motivo: string, promemoria: b
   }
 }
 
-type EsitoInvito = { inviato: true } | { inviato: false; motivo: string };
+/**
+ * `inviato`: la mail e' stata passata al provider e il tentativo e' registrato
+ * (comunicazione e audit). `accettato`: il provider l'ha presa in carico.
+ * Un tentativo inviato ma non accettato e' un invio FALLITO.
+ */
+type EsitoInvito =
+  | { inviato: true; accettato: boolean; eccezione: boolean }
+  | { inviato: false; motivo: string };
 
-async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean }): Promise<EsitoInvito> {
+async function inviaInvitoPagamento(pratica: any, opts?: {
+  promemoria?: boolean;
+  /** Link gia' pronto e tracciato da chi chiama («Richiesta di pagamento»). Senza, lo trova o lo firma tokenClienteValido. */
+  token?: string;
+  /**
+   * «Richiesta di pagamento»: un'eccezione del provider diventa un tentativo
+   * fallito, registrato come il rifiuto esplicito. Il giro notturno non lo
+   * chiede: li' l'eccezione resta un errore del giro, come prima.
+   */
+  registraEccezione?: boolean;
+}): Promise<EsitoInvito> {
   const promemoria = opts?.promemoria === true;
 
   // Prima di tutto il link: senza un link valido alla pratica non si spedisce
   // (prima si ripiegava sulla homepage, cioe' su un pulsante che non porta a pagare).
-  const tokenPagamento = await tokenClienteValido(pratica);
+  const tokenPagamento = opts?.token ?? await tokenClienteValido(pratica);
   if (!tokenPagamento) {
     return {
       inviato: false,
@@ -704,7 +721,17 @@ async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean 
     ? `Promemoria: pagamento riacquisto beni (contratto ${pratica.contratto_grenke_id})`
     : `Riacquisto beni — Procedi con il pagamento (contratto ${pratica.contratto_grenke_id})`;
 
-  const sendResult = await emailProviderPerAmbiente(pratica.ambiente).send(pratica.cliente.email, oggetto, html);
+  let sendResult: SendResult;
+  let eccezione = false;
+  try {
+    sendResult = await emailProviderPerAmbiente(pratica.ambiente).send(pratica.cliente.email, oggetto, html);
+  } catch (err) {
+    if (!opts?.registraEccezione) throw err;
+    eccezione = true;
+    // Il testo dell'errore resta nel log del server, non nell'audit ne' all'operatore
+    console.warn(`[Richiesta pagamento] Eccezione del provider email per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`);
+    sendResult = { success: false, error: 'eccezione del provider' };
+  }
 
   await prisma.comunicazione.create({
     data: {
@@ -723,6 +750,7 @@ async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean 
     canale: 'EMAIL',
     destinatario: pratica.cliente.email,
     esito: sendResult.success ? 'INVIATO' : 'ERRORE',
+    ...(sendResult.success ? {} : { causa: eccezione ? 'ECCEZIONE_PROVIDER' : 'RIFIUTO_PROVIDER' }),
   });
 
   if (sendResult.success) {
@@ -730,7 +758,7 @@ async function inviaInvitoPagamento(pratica: any, opts?: { promemoria?: boolean 
   } else {
     console.warn(`[Scheduler] Invito pagamento ERRORE SMTP per ${pratica.contratto_nsm_id}: ${sendResult.error}`);
   }
-  return { inviato: true };
+  return { inviato: true, accettato: sendResult.success, eccezione };
 }
 
 export function startSchedulerCron(): void {
@@ -766,11 +794,20 @@ export function startSchedulerCron(): void {
  * un'azienda vera, quindi chi chiama deve avere chiesto esplicitamente questa
  * cosa. I controlli qui sotto restano l'ultima difesa contro l'invio a
  * qualcuno che non ha scelto il riacquisto.
+ *
+ * Esito (Sprint 2A): `ok` solo se il provider ha accettato la mail. Un rifiuto
+ * o un'eccezione del provider danno `invio_fallito`, con il tentativo
+ * registrato nello storico (comunicazione con esito ERRORE) e nell'audit.
+ * Se serviva un link nuovo, e' gia' salvato e tracciato prima dell'invio e
+ * resta disponibile; il precedente vale fino alla sua scadenza.
  */
 export async function inviaRichiestaPagamento(
   contrattoId: string,
-  opts?: { promemoria?: boolean; operatoreId?: string; forza?: boolean },
-): Promise<{ ok: true; ambiente: string } | { ok: false; errore: string }> {
+  opts?: { promemoria?: boolean; operatoreId?: string; operatoreRuolo?: string; forza?: boolean },
+): Promise<
+  | { ok: true; ambiente: string; link_riemesso: boolean }
+  | { ok: false; errore: string; invio_fallito?: true; link_riemesso?: boolean }
+> {
   const pratica = await prisma.contratto_EOL.findUnique({
     where: { id: contrattoId },
     include: { cliente: true },
@@ -829,10 +866,43 @@ export async function inviaRichiestaPagamento(
     }
   }
 
-  // Chiedere il pagamento vuol dire renderlo possibile: senza questo il cliente
-  // riceve una mail che lo invita a pagare e trova una pagina che gli dice che
-  // e' troppo presto. Si segna solo la prima volta, per conservare la data in
-  // cui la finestra e' stata davvero aperta.
+  // Link: se quello salvato non arriva alla fine della finestra se ne emette
+  // uno nuovo PRIMA dell'invio, con la tracciabilita' di «Riemetti link»
+  // (Sprint 1D): token salvato, riga nello storico delle scadenze ed evento
+  // LINK_CLIENTE_RIEMESSO nella stessa transazione, senza il token nell'audit.
+  // Se poi la mail fallisce il link nuovo resta li' (scheda, «Link di
+  // pagamento»), il precedente vale fino alla sua scadenza, e un nuovo
+  // tentativo lo riusa senza un'altra riemissione.
+  let token: string | null = pratica.token_accesso_cliente;
+  let linkRiemesso = false;
+  if (!link.esistente) {
+    const { applicaModifica, ModificaRifiutata } = await import('./scadenze-pratica.service.js');
+    try {
+      const riemissione = await applicaModifica(
+        pratica.id,
+        { azione: 'RIEMISSIONE_LINK' },
+        `Link nuovo per la ${opts?.promemoria ? 'richiesta di pagamento (promemoria)' : 'richiesta di pagamento'}: quello salvato non arrivava alla fine della finestra`,
+        { id: opts?.operatoreId ?? 'system', ruolo: opts?.operatoreRuolo ?? 'BACKOFFICE' },
+        undefined,
+        ora,
+      );
+      linkRiemesso = riemissione.riemesso === true;
+    } catch (err) {
+      if (err instanceof ModificaRifiutata) return { ok: false, errore: err.message };
+      throw err;
+    }
+    token = (await prisma.contratto_EOL.findUniqueOrThrow({
+      where: { id: pratica.id }, select: { token_accesso_cliente: true },
+    })).token_accesso_cliente;
+  }
+  if (!token) return { ok: false, errore: 'La pratica non ha un link valido: riemettilo dalla sezione "Scadenze e deroghe"' };
+
+  // Finestra di pagamento: da qui il cliente puo' pagare online anche prima
+  // del T-26 (l'area cliente la legge in finestraPagamentoAperta). Dice che il
+  // pagamento e' possibile, NON che la mail sia arrivata: quello lo dicono
+  // l'esito della comunicazione e l'audit dell'invio. Resta aperta anche se
+  // la mail fallisce, perche' il link si puo' dare al telefono. Si segna solo
+  // la prima volta, per conservare la data in cui e' stata davvero aperta.
   if (!pratica.pagamento_anticipato_il) {
     await prisma.contratto_EOL.update({
       where: { id: pratica.id },
@@ -840,17 +910,32 @@ export async function inviaRichiestaPagamento(
     });
   }
 
-  const esito = await inviaInvitoPagamento(pratica, { promemoria: opts?.promemoria });
-  if (!esito.inviato) return { ok: false, errore: `Invito non inviato: ${esito.motivo}` };
+  const esito = await inviaInvitoPagamento(pratica, { promemoria: opts?.promemoria, token, registraEccezione: true });
+  if (!esito.inviato) return { ok: false, errore: `Invito non inviato: ${esito.motivo}`, link_riemesso: linkRiemesso };
 
   await registraEvento(pratica.id, 'BACKOFFICE', opts?.operatoreId ?? 'system', 'MODIFICA_BACKOFFICE', {
     sotto_azione: opts?.promemoria ? 'PROMEMORIA_PAGAMENTO_MANUALE' : 'INVITO_PAGAMENTO_MANUALE',
     ambiente: pratica.ambiente,
     destinatario: pratica.cliente.email,
+    esito_invio: esito.accettato ? 'INVIATO' : 'ERRORE',
+    ...(esito.accettato ? {} : { causa: esito.eccezione ? 'ECCEZIONE_PROVIDER' : 'RIFIUTO_PROVIDER' }),
+    link_riemesso: linkRiemesso,
+    // Il pagamento online e' aperto per il cliente; non e' una prova d'invio (vedi esito_invio)
     finestra_pagamento_aperta: true,
   });
 
-  return { ok: true, ambiente: pratica.ambiente };
+  if (!esito.accettato) {
+    return {
+      ok: false,
+      invio_fallito: true,
+      link_riemesso: linkRiemesso,
+      errore: `La mail non e' partita: il servizio di posta ${esito.eccezione ? 'non ha risposto' : 'ha rifiutato l\'invio'}. `
+        + 'Il tentativo e\' registrato nello storico della pratica. '
+        + (linkRiemesso ? 'Il link di pagamento nuovo e\' gia\' pronto in «Link di pagamento»' : 'Il link di pagamento resta quello in «Link di pagamento»')
+        + ': puoi riprovare piu\' tardi o darlo al cliente al telefono.',
+    };
+  }
+  return { ok: true, ambiente: pratica.ambiente, link_riemesso: linkRiemesso };
 }
 
 /**

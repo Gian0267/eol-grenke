@@ -18,7 +18,16 @@ test('invito al pagamento: coordinate del bonifico quando la carta non è dispon
     STRIPE_WEBHOOK_SECRET: 'whsec_fixture_eol',
     JWT_SECRET: 'jwt_fixture_eol',
   });
-  // Nessuna email esce: niente Resend né PEC, SMTP verso una porta chiusa
+  // Nessuna email esce: niente Resend né PEC, e l'SMTP è un provider finto che
+  // accetta. Prima era una porta chiusa: l'invio falliva e la richiesta
+  // rispondeva lo stesso ok; dallo Sprint 2A un invio rifiutato è un errore.
+  const provider = await import('../src/providers/notification/email.provider.js');
+  provider.SmtpEmailProvider.prototype.send = async () => ({ success: true, messageId: 'finto' });
+  for (const Vero of [provider.ResendEmailProvider, provider.PecEmailProvider]) {
+    Vero.prototype.send = Vero.prototype.sendWithAttachment = async () => {
+      throw new Error('Provider reale raggiunto in un test');
+    };
+  }
 
   const { prisma } = await import('../src/lib/db.js');
   verificaIsolamento(url.href, ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET']);
