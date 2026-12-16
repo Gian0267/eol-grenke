@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import { useParams, Link, useNavigate, useLocation } from 'react-router-dom';
 import confetti from 'canvas-confetti';
 import SezioneScadenze from '../../components/SezioneScadenze';
 import { toast, Toaster } from 'sonner';
@@ -352,6 +352,10 @@ type TabKey = 'panoramica' | 'timeline' | 'richieste' | 'audit';
 export default function PraticaDettaglio() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  // Da dove si e' arrivati (la coda riacquisti con i suoi filtri): «Torna alla
+  // lista» ci riporta li'. Solo percorsi della lista, mai altro.
+  const daLista = (useLocation().state as { lista?: string } | null)?.lista;
+  const lista = daLista && daLista.startsWith('/backoffice/pratiche?') ? daLista : '/backoffice/pratiche';
   const [utente] = useState<Utente | null>(() => getUtente());
 
   const [pratica, setPratica] = useState<Pratica | null>(null);
@@ -680,7 +684,7 @@ export default function PraticaDettaglio() {
         <AlertCircle className="w-10 h-10 mx-auto mb-3 text-red-400" />
         <p className="text-stone">{error || 'Pratica non trovata'}</p>
         <Link
-          to="/backoffice/pratiche"
+          to={lista}
           className="inline-flex items-center gap-1.5 mt-4 text-sm text-graphite hover:underline"
         >
           <ArrowLeft className="w-4 h-4" /> Torna alla lista
@@ -711,7 +715,7 @@ export default function PraticaDettaglio() {
 
       {/* ---- Back + header ---- */}
       <Link
-        to="/backoffice/pratiche"
+        to={lista}
         className="inline-flex items-center gap-1.5 text-sm text-graphite hover:underline mb-4"
       >
         <ArrowLeft className="w-4 h-4" /> Torna alla lista

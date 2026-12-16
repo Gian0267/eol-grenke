@@ -13,6 +13,10 @@ import { prisma } from '../lib/db.js';
 import { TIPI_CON_TERMINE } from '../lib/termine-scelta.js';
 import { terminePerBackoffice, whereNuovoNoleggioDaVerificare, whereTermineDaVerificare } from '../services/termine-scelta.service.js';
 import {
+  FILTRI_ESITO_RICHIESTA, FILTRI_INCASSO, STATI_CODA_RIACQUISTI, STATI_DA_INCASSARE,
+  corrispondeFiltroIncasso, righeCodaRiacquisti, type FiltroIncasso,
+} from '../services/coda-riacquisti.service.js';
+import {
   ModificaRifiutata, RUOLI_SCADENZE, anteprimaModifica, applicaModifica, leggiMotivazione, leggiRichiesta,
   scadenzeCorrenti, storiaScadenze,
 } from '../services/scadenze-pratica.service.js';
@@ -43,12 +47,9 @@ function diffDays(a: Date, b: Date): number {
  * Se le due liste divergono, chi clicca dal riquadro trova una pagina vuota —
  * ed e' successo: il collegamento filtrava il solo DECISIONE_RIACQUISTO, stato
  * in cui non si trovava nessuna delle dieci pratiche contate.
+ * Definite con la coda dei riacquisti (Sprint 2B), che le usa anche lei.
  */
-export const STATI_DA_INCASSARE = [
-  'DECISIONE_RIACQUISTO',
-  'DECISIONE_RIACQUISTO_IN_CORSO',
-  'RIACQUISTO_IN_ATTESA_CHIAMATA',
-];
+export { STATI_DA_INCASSARE };
 
 async function restringiPerDecisioneERischio(
   req: AuthenticatedRequest,
@@ -250,6 +251,99 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
     res.json({ items, total, page: Number(page), pageSize: Number(pageSize) });
   } catch (err) {
     console.error('[pratiche-avanzate] Errore:', err);
+    res.status(500).json({ error: 'Errore interno' });
+  }
+});
+
+// GET /api/backoffice/pratiche-riacquisti — coda amministrativa dei riacquisti
+// (Sprint 2B). Una riga per pratica da incassare o gia' pagata, con importo
+// atteso IVA inclusa, termine effettivo per pagare, ultima richiesta di
+// pagamento e stato dell'incasso. Sola lettura: le azioni (registrare il
+// pagamento, deroga, riemissione del link) restano nella scheda pratica, con
+// i loro permessi. Visibile agli stessi ruoli della lista pratiche.
+//
+// Filtri: quelli di base della lista (cliente, contratto, agenzia, origine,
+// agente, scadenza, stato fra quelli della coda) e quelli della coda: incasso
+// (INCASSO_REGISTRATO, BONIFICO_DA_VERIFICARE, NESSUN_INCASSO,
+// VERIFICARE_ACCREDITO), esito_richiesta (NESSUNA o un esito dello storico),
+// termine (SCADUTO, APERTO). `conteggi` dice quante righe ci sono per stato
+// dell'incasso con gli altri filtri applicati.
+router.get('/pratiche-riacquisti', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const {
+      page = '1', pageSize = '50', sortBy = 'termine', sortOrder = 'asc',
+      stato, agente_id, data_scadenza_from, data_scadenza_to, origine, agenzia, cliente, contratto_grenke,
+      incasso, esito_richiesta, termine,
+    } = req.query as Record<string, string>;
+
+    if (incasso && !(FILTRI_INCASSO as readonly string[]).includes(incasso)) {
+      res.status(400).json({ error: `Filtro incasso non valido: ${incasso}` });
+      return;
+    }
+    if (esito_richiesta && !(FILTRI_ESITO_RICHIESTA as readonly string[]).includes(esito_richiesta)) {
+      res.status(400).json({ error: `Filtro esito non valido: ${esito_richiesta}` });
+      return;
+    }
+    if (termine && !['SCADUTO', 'APERTO'].includes(termine)) {
+      res.status(400).json({ error: `Filtro termine non valido: ${termine}` });
+      return;
+    }
+
+    const where: any = { ambiente: ambienteVista(req), stato: { in: STATI_CODA_RIACQUISTI } };
+    // Uno stato fuori dalla coda non allarga la coda: restituisce zero righe
+    if (stato) where.stato = STATI_CODA_RIACQUISTI.includes(stato) ? stato : { in: [] };
+    if (agente_id) where.agente_assegnato_id = agente_id;
+    if (origine) where.origine = origine;
+    if (agenzia) where.agenzia = { in: await grafieAgenzia(req, agenzia) };
+    if (cliente && cliente.trim()) {
+      where.cliente = { ragione_sociale: { contains: cliente.trim(), mode: 'insensitive' } };
+    }
+    if (contratto_grenke && contratto_grenke.trim()) {
+      where.contratto_grenke_id = { contains: contratto_grenke.trim(), mode: 'insensitive' };
+    }
+    if (data_scadenza_from || data_scadenza_to) {
+      where.data_scadenza = {};
+      if (data_scadenza_from) where.data_scadenza.gte = new Date(data_scadenza_from);
+      if (data_scadenza_to) where.data_scadenza.lte = new Date(data_scadenza_to);
+    }
+
+    // I campi della coda (importo, termine, incasso) si calcolano: filtri,
+    // conteggi e ordinamento si applicano dopo, sull'insieme intero, cosi' la
+    // paginazione dice il vero.
+    let righe = await righeCodaRiacquisti(where);
+    if (esito_richiesta) {
+      righe = righe.filter(r => esito_richiesta === 'NESSUNA' ? !r.ultima_richiesta : r.ultima_richiesta?.esito === esito_richiesta);
+    }
+    if (termine) righe = righe.filter(r => Boolean(r.termine_pagamento?.scaduto) === (termine === 'SCADUTO'));
+
+    const conteggi = Object.fromEntries(FILTRI_INCASSO.map(f => [f, righe.filter(r => corrispondeFiltroIncasso(r.incasso, f)).length]));
+    if (incasso) righe = righe.filter(r => corrispondeFiltroIncasso(r.incasso, incasso as FiltroIncasso));
+
+    const verso = sortOrder === 'desc' ? -1 : 1;
+    const chiave: Record<string, (r: (typeof righe)[number]) => string | number> = {
+      termine: r => r.termine_pagamento?.ultimo_giorno ?? '9999-12-31',
+      importo: r => r.importo_atteso.totale,
+      contratto_nsm: r => r.contratto_nsm,
+      data_scadenza: r => r.data_scadenza ?? '9999',
+    };
+    const k = chiave[sortBy] ?? chiave.termine!;
+    righe.sort((a, b) => {
+      const x = k(a), y = k(b);
+      return (x < y ? -1 : x > y ? 1 : a.contratto_nsm.localeCompare(b.contratto_nsm)) * verso;
+    });
+
+    const dimensione = Math.min(Math.max(Number(pageSize) || 50, 1), 200);
+    const pagina = Math.max(Number(page) || 1, 1);
+    res.json({
+      items: righe.slice((pagina - 1) * dimensione, pagina * dimensione),
+      total: righe.length,
+      page: pagina,
+      pageSize: dimensione,
+      conteggi,
+      importo_atteso_totale: Math.round(righe.reduce((t, r) => t + r.importo_atteso.totale, 0) * 100) / 100,
+    });
+  } catch (err) {
+    console.error('[pratiche-riacquisti] Errore:', err);
     res.status(500).json({ error: 'Errore interno' });
   }
 });

@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import CodaRiacquisti from './CodaRiacquisti';
 import { format } from 'date-fns';
 import { it } from 'date-fns/locale';
 import {
@@ -141,7 +142,42 @@ function formatCurrency(value: number | null | undefined): string {
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Due viste della lista: tutte le pratiche e la coda amministrativa dei
+ * riacquisti (Sprint 2B). La vista sta nell'indirizzo (?vista=riacquisti),
+ * cosi' tornando dalla scheda pratica si ritrova quella di prima.
+ */
 export default function ListaPratiche() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const coda = searchParams.get('vista') === 'riacquisti';
+  const scheda = (attiva: boolean) =>
+    `px-4 py-2 text-sm font-medium border-b-2 -mb-px ${attiva ? 'border-flex text-graphite' : 'border-transparent text-stone hover:text-graphite'}`;
+  return (
+    <div className="space-y-4">
+      <nav className="flex gap-1 border-b border-border" aria-label="Viste della lista">
+        <button type="button" className={scheda(!coda)} onClick={() => setSearchParams(new URLSearchParams())}>
+          Tutte le pratiche
+        </button>
+        <button type="button" className={scheda(coda)} onClick={() => setSearchParams(new URLSearchParams({ vista: 'riacquisti' }))}>
+          Coda riacquisti
+        </button>
+      </nav>
+      {coda ? (
+        <div className="space-y-4">
+          <div>
+            <h1 className="text-2xl font-bold text-graphite">Coda riacquisti</h1>
+            <p className="text-sm text-stone mt-1">Importi attesi, termini di pagamento e incassi</p>
+          </div>
+          <CodaRiacquisti />
+        </div>
+      ) : (
+        <ListaTutte />
+      )}
+    </div>
+  );
+}
+
+function ListaTutte() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   /* --- Auth --- */
