@@ -26,6 +26,15 @@ export const STATI_DA_INCASSARE = [
   'RIACQUISTO_IN_ATTESA_CHIAMATA',
 ];
 
+/**
+ * Chi puo' vedere la coda: e' uno strumento dell'amministrazione, con importi,
+ * esiti delle richieste di pagamento e incassi di tutte le pratiche. Gli stessi
+ * ruoli che possono agire dalla scheda (registrare il pagamento, deroghe,
+ * riemissione del link). La rete commerciale continua a vedere le pratiche
+ * dalla lista e dalla scheda, come prima.
+ */
+export const RUOLI_CODA_RIACQUISTI = ['BACKOFFICE_INTERNO', 'ADMIN'];
+
 /** La coda: da incassare piu' quelle gia' pagate, come il riquadro della dashboard. */
 export const STATI_CODA_RIACQUISTI = [...STATI_DA_INCASSARE, 'RIACQUISTO_PAGATO'];
 

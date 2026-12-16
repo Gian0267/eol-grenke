@@ -142,16 +142,47 @@ function formatCurrency(value: number | null | undefined): string {
 /*  Component                                                          */
 /* ------------------------------------------------------------------ */
 
+/** Ruoli che vedono la coda riacquisti: gli stessi che il backend ammette. */
+const RUOLI_CODA_RIACQUISTI = ['BACKOFFICE_INTERNO', 'ADMIN'];
+
 /**
  * Due viste della lista: tutte le pratiche e la coda amministrativa dei
  * riacquisti (Sprint 2B). La vista sta nell'indirizzo (?vista=riacquisti),
  * cosi' tornando dalla scheda pratica si ritrova quella di prima.
+ *
+ * La coda e' riservata a Backoffice interno e Admin: agli altri ruoli la
+ * scheda non compare e l'indirizzo diretto mostra la lista normale (il
+ * controllo vero e' sul server, che risponde 403).
  */
 export default function ListaPratiche() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const coda = searchParams.get('vista') === 'riacquisti';
+  const [ruolo] = useState(() => {
+    try {
+      return getUtente().ruolo;
+    } catch {
+      return '';
+    }
+  });
+  const autorizzato = RUOLI_CODA_RIACQUISTI.includes(ruolo);
+  const chiesta = searchParams.get('vista') === 'riacquisti';
+  // La lista normale riscrive subito l'indirizzo con i suoi filtri (via
+  // ?vista): l'avviso si decide al primo caricamento, non sparisce con lui.
+  const [codaNegata] = useState(() => chiesta && !autorizzato);
+  const coda = chiesta && autorizzato;
   const scheda = (attiva: boolean) =>
     `px-4 py-2 text-sm font-medium border-b-2 -mb-px ${attiva ? 'border-flex text-graphite' : 'border-transparent text-stone hover:text-graphite'}`;
+  if (!autorizzato) {
+    return (
+      <div className="space-y-4">
+        {codaNegata && (
+          <p className="text-sm rounded-lg border border-border bg-paper px-4 py-3 text-stone">
+            La coda riacquisti è riservata a Backoffice interno e Admin. Qui sotto trovi la lista delle pratiche.
+          </p>
+        )}
+        <ListaTutte />
+      </div>
+    );
+  }
   return (
     <div className="space-y-4">
       <nav className="flex gap-1 border-b border-border" aria-label="Viste della lista">

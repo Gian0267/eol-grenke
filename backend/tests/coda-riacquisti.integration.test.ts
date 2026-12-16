@@ -229,9 +229,20 @@ test('coda riacquisti: importo atteso, termine effettivo, ultima richiesta e inc
     assert.equal((await chiama(`/api/backoffice/pratiche-riacquisti?termine=IERI`, { utente: backoffice.id })).status, 400);
   });
 
-  await t.test('permessi: la coda come la lista, le azioni restano nella scheda con i loro', async () => {
+  await t.test('permessi: coda riservata a Backoffice interno e Admin, le azioni restano nella scheda con i loro', async () => {
     assert.equal((await chiama('/api/backoffice/pratiche-riacquisti')).status, 401, 'senza sessione');
-    assert.equal((await coda('', agente.id)).total, 7, 'la vedono gli stessi ruoli della lista pratiche');
+    assert.equal((await coda('', (await utente('ADMIN')).id)).total, 7, 'Admin vede la coda');
+    // Gli altri ruoli: 403 senza righe, conteggi ne' totali, qualunque filtro
+    for (const ruolo of ['AGENTE', 'JUNIOR_AGENT', 'CAPO_AREA', 'GROUP_MANAGER', 'AGENZIA']) {
+      const u = ruolo === 'AGENTE' ? agente : await utente(ruolo);
+      for (const q of ['', `?contratto_grenke=${PREFISSO}`, '?incasso=VERIFICARE_ACCREDITO&pageSize=200', '?incasso=TUTTO']) {
+        const r = await chiama(`/api/backoffice/pratiche-riacquisti${q}`, { utente: u.id });
+        assert.equal(r.status, 403, `${ruolo} ${q}`);
+        assert.deepEqual(Object.keys(r.body), ['error'], `${ruolo}: nessun dato della coda`);
+      }
+    }
+    // La lista pratiche resta com'era per la rete commerciale
+    assert.equal((await chiama(`/api/backoffice/pratiche-avanzate?contratto_grenke=${PREFISSO}`, { utente: agente.id })).status, 200);
     const r = await chiama(`/api/backoffice/pratiche-dettaglio/${SCA.id}/registra-pagamento`, { utente: agente.id, metodo: 'POST', body: {} });
     assert.equal(r.status, 403);
     const s = await chiama(`/api/backoffice/pratiche-dettaglio/${DER.id}/scadenze/anteprima`, {

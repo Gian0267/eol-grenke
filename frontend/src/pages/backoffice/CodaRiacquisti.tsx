@@ -178,7 +178,7 @@ export default function CodaRiacquisti() {
     <div className="space-y-4">
       <p className="text-sm text-stone">
         Riacquisti da incassare e già pagati. Per registrare il pagamento, concedere una deroga al termine o
-        riemettere il link apri la scheda della pratica: le azioni sono lì, riservate a Backoffice interno e Admin.
+        riemettere il link apri la scheda della pratica: le azioni sono lì.
       </p>
 
       {/* Stato dell'incasso: i conteggi tengono conto degli altri filtri */}

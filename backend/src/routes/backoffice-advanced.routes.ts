@@ -13,7 +13,7 @@ import { prisma } from '../lib/db.js';
 import { TIPI_CON_TERMINE } from '../lib/termine-scelta.js';
 import { terminePerBackoffice, whereNuovoNoleggioDaVerificare, whereTermineDaVerificare } from '../services/termine-scelta.service.js';
 import {
-  FILTRI_ESITO_RICHIESTA, FILTRI_INCASSO, STATI_CODA_RIACQUISTI, STATI_DA_INCASSARE,
+  FILTRI_ESITO_RICHIESTA, FILTRI_INCASSO, RUOLI_CODA_RIACQUISTI, STATI_CODA_RIACQUISTI, STATI_DA_INCASSARE,
   corrispondeFiltroIncasso, righeCodaRiacquisti, type FiltroIncasso,
 } from '../services/coda-riacquisti.service.js';
 import {
@@ -260,7 +260,8 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
 // atteso IVA inclusa, termine effettivo per pagare, ultima richiesta di
 // pagamento e stato dell'incasso. Sola lettura: le azioni (registrare il
 // pagamento, deroga, riemissione del link) restano nella scheda pratica, con
-// i loro permessi. Visibile agli stessi ruoli della lista pratiche.
+// i loro permessi. Riservata a BACKOFFICE_INTERNO e ADMIN: agli altri ruoli
+// 403 prima di leggere filtri o database, quindi niente righe, conteggi o totali.
 //
 // Filtri: quelli di base della lista (cliente, contratto, agenzia, origine,
 // agente, scadenza, stato fra quelli della coda) e quelli della coda: incasso
@@ -269,6 +270,10 @@ router.get('/pratiche-avanzate', async (req: AuthenticatedRequest, res: Response
 // termine (SCADUTO, APERTO). `conteggi` dice quante righe ci sono per stato
 // dell'incasso con gli altri filtri applicati.
 router.get('/pratiche-riacquisti', async (req: AuthenticatedRequest, res: Response) => {
+  if (!RUOLI_CODA_RIACQUISTI.includes((req.user as any)?.ruolo)) {
+    res.status(403).json({ error: 'La coda riacquisti è riservata a Backoffice interno e Admin' });
+    return;
+  }
   try {
     const {
       page = '1', pageSize = '50', sortBy = 'termine', sortOrder = 'asc',
