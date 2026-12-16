@@ -15,12 +15,12 @@
  */
 import { prisma } from '../lib/db.js';
 import { parseBeni, parseEsclusi } from '../lib/beni.js';
-import { rigaExport, whereSelezioneExport } from './grenke-export.service.js';
+import { RUOLI_EXPORT_GRENKE, rigaExport, whereSelezioneExport } from './grenke-export.service.js';
 import { STATI_DA_INCASSARE } from './coda-riacquisti.service.js';
 import { importiRiacquisto } from './pricing.service.js';
 
-/** Chi vede l'anteprima: gli stessi ruoli che vedono la voce «Export Grenke». */
-export const RUOLI_ANTEPRIMA_EXPORT = ['BACKOFFICE_INTERNO', 'ADMIN'];
+/** Chi vede l'anteprima: gli stessi ruoli dell'export Grenke. */
+export const RUOLI_ANTEPRIMA_EXPORT = RUOLI_EXPORT_GRENKE;
 
 export const REGOLA_DA_CONFERMARE =
   "Il codice non stabilisce se una pratica con incasso mancante, parziale o discordante debba restare fuori dal file " +

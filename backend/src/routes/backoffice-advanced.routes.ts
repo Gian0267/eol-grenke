@@ -2248,13 +2248,22 @@ router.get('/reports/performance-agenti', async (req: AuthenticatedRequest, res:
 
 // ─── GRENKE EXPORT ────────────────────────────────────────────────────────
 
-import { previewExport, generaExcel, getStorico } from '../services/grenke-export.service.js';
+import { RUOLI_EXPORT_GRENKE, previewExport, generaExcel, getStorico, percorsoFileExport } from '../services/grenke-export.service.js';
 import { RUOLI_ANTEPRIMA_EXPORT, anteprimaExportGrenke } from '../services/grenke-export-anteprima.service.js';
 import { readFileSync } from 'fs';
-import { resolve as pathResolve, dirname as pathDirname } from 'path';
-import { fileURLToPath as pathFileURLToPath } from 'url';
 
-const __exportDir = pathResolve(pathDirname(pathFileURLToPath(import.meta.url)), '../../../backend/storage/grenke-exports');
+// Tutte le rotte dell'export Grenke (anteprima, controlli, generazione,
+// storico, download) sono riservate a BACKOFFICE_INTERNO e ADMIN. Prima solo la
+// voce di menu era nascosta: chiunque avesse una sessione del backoffice poteva
+// vedere l'anteprima, generare il file (con audit) e scaricarlo. La sessione
+// e' gia' verificata dal router (401 senza); qui il ruolo (403).
+router.use('/grenke-export', (req: AuthenticatedRequest, res: Response, next) => {
+  if (!RUOLI_EXPORT_GRENKE.includes((req.user as any)?.ruolo)) {
+    res.status(403).json({ error: 'L\'export Grenke è riservato a Backoffice interno e Admin' });
+    return;
+  }
+  next();
+});
 
 router.get('/grenke-export/preview', async (req: AuthenticatedRequest, res: Response) => {
   try {
@@ -2305,7 +2314,8 @@ router.post('/grenke-export/genera', async (req: AuthenticatedRequest, res: Resp
     }
     const operatoreId = (req.user as any)?.id || 'system';
     const result = await generaExcel(da, a, esclusi || [], operatoreId, ambienteVista(req));
-    res.json({ success: true, ...result });
+    // Il percorso sul server non esce: il file si scarica solo da /download
+    res.json({ success: true, filename: result.filename, righe: result.righe });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.log(`[grenke-export/genera] Errore: ${msg}`);
@@ -2325,11 +2335,11 @@ router.get('/grenke-export/storico', async (_req: AuthenticatedRequest, res: Res
 router.get('/grenke-export/download/:filename', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const filename = req.params.filename as string;
-    if (!filename.startsWith('lista_riacquisti_') || !filename.endsWith('.xlsx')) {
+    const filepath = percorsoFileExport(filename);
+    if (!filepath) {
       res.status(400).json({ error: 'Filename non valido' });
       return;
     }
-    const filepath = pathResolve(__exportDir, filename);
     const file = readFileSync(filepath);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);

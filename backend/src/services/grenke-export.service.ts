@@ -10,6 +10,27 @@ import { prisma } from '../lib/db.js';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const exportDir = resolve(__dirname, '../../../backend/storage/grenke-exports');
 
+/**
+ * Chi puo' usare l'export Grenke (anteprima, controlli, generazione, storico,
+ * download): le rotte /grenke-export/* lo verificano lato server, non basta
+ * nascondere la voce di menu.
+ */
+export const RUOLI_EXPORT_GRENKE = ['BACKOFFICE_INTERNO', 'ADMIN'];
+
+/** Il nome esatto che generaExcel da' ai file LIVE: lista_riacquisti_AAAAMM_AAAA-MM-GGTHH-MM-SS.xlsx */
+const NOME_FILE_EXPORT = /^lista_riacquisti_\d{6}_\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.xlsx$/;
+
+/**
+ * Percorso di un file dell'export da scaricare, o null se il nome non e' uno
+ * di quelli che l'export genera. Niente separatori, niente "..": il file si
+ * prende solo dalla cartella degli export (che non e' servita come statica).
+ */
+export function percorsoFileExport(filename: string): string | null {
+  if (!NOME_FILE_EXPORT.test(filename)) return null;
+  const percorso = resolve(exportDir, filename);
+  return dirname(percorso) === exportDir ? percorso : null;
+}
+
 export interface GrenkeExportRow {
   contratto_id: string;
   contratto_grenke_id: string;
