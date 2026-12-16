@@ -24,13 +24,58 @@ export interface GrenkeExportRow {
   note: string;
 }
 
+/**
+ * Quali pratiche entrano nel file per Grenke: riacquisti pagati dell'ambiente
+ * con scadenza nel periodo. Condivisa con l'anteprima dei controlli
+ * (grenke-export-anteprima.service.ts), cosi' le due liste non divergono.
+ */
+export function whereSelezioneExport(da: string, a: string, ambiente: 'TEST' | 'LIVE') {
+  return {
+    stato: 'RIACQUISTO_PAGATO',
+    ambiente,
+    data_scadenza: { gte: new Date(da), lte: new Date(a) },
+  };
+}
+
+type PraticaPerRiga = {
+  id: string; contratto_grenke_id: string; contratto_nsm_id: string; data_scadenza: Date | null;
+  pricing_grenke: unknown; beni_json: string; beni_esclusi_json: string | null;
+  cliente: { ragione_sociale: string; piva: string };
+};
+
+/**
+ * La riga del file per una pratica. Gli importi verso Grenke sono SEMPRE quelli
+ * dell'intero contratto (pricing_grenke), mai quanto ha pagato il cliente: se al
+ * cliente e' stato concesso di riscattare solo una parte dei dispositivi, noi
+ * acquistiamo comunque tutto. Usare l'importo del pagamento cliente
+ * sottostimerebbe il dovuto proprio nei casi in cui i due valori divergono.
+ */
+export function rigaExport(p: PraticaPerRiga, statoPagamento: string): GrenkeExportRow {
+  const iva = Number(pricingRules.iva_percentuale) || 0;
+  const netto = Number(p.pricing_grenke);
+  const importo_iva = Math.round(netto * iva * 100) / 100;
+  const esclusi = parseEsclusi(p.beni_esclusi_json);
+  const totBeni = parseBeni(p.beni_json).length;
+  return {
+    contratto_id: p.id,
+    contratto_grenke_id: p.contratto_grenke_id,
+    contratto_nsm_id: p.contratto_nsm_id,
+    ragione_sociale: p.cliente.ragione_sociale,
+    piva: p.cliente.piva,
+    data_scadenza: new Date(p.data_scadenza!).toLocaleDateString('it-IT'),
+    importo_netto: netto,
+    importo_iva,
+    importo_totale: Math.round((netto + importo_iva) * 100) / 100,
+    stato_pagamento: statoPagamento,
+    note: esclusi.length > 0
+      ? `Riacquisto cliente parziale (${totBeni - esclusi.length} di ${totBeni} dispositivi): acquisto da Grenke integrale`
+      : '',
+  };
+}
+
 export async function previewExport(da: string, a: string, ambiente: 'TEST' | 'LIVE' = 'LIVE'): Promise<GrenkeExportRow[]> {
   const pratiche = await prisma.contratto_EOL.findMany({
-    where: {
-      stato: 'RIACQUISTO_PAGATO',
-      ambiente,
-      data_scadenza: { gte: new Date(da), lte: new Date(a) },
-    },
+    where: whereSelezioneExport(da, a, ambiente),
     include: {
       cliente: true,
       pagamenti: { where: { stato: 'COMPLETATO' }, orderBy: { data_completato: 'desc' }, take: 1 },
@@ -38,35 +83,7 @@ export async function previewExport(da: string, a: string, ambiente: 'TEST' | 'L
     orderBy: { data_scadenza: 'asc' },
   });
 
-  // Gli importi verso Grenke sono SEMPRE quelli dell'intero contratto
-  // (pricing_grenke), mai quanto ha pagato il cliente: se al cliente e' stato
-  // concesso di riscattare solo una parte dei dispositivi, noi acquistiamo
-  // comunque tutto. Usare l'importo del pagamento cliente sottostimerebbe il
-  // dovuto proprio nei casi in cui i due valori divergono.
-  const iva = Number(pricingRules.iva_percentuale) || 0;
-
-  return pratiche.map(p => {
-    const pag = p.pagamenti[0];
-    const netto = Number(p.pricing_grenke);
-    const importo_iva = Math.round(netto * iva * 100) / 100;
-    const esclusi = parseEsclusi(p.beni_esclusi_json);
-    const totBeni = parseBeni(p.beni_json).length;
-    return {
-      contratto_id: p.id,
-      contratto_grenke_id: p.contratto_grenke_id,
-      contratto_nsm_id: p.contratto_nsm_id,
-      ragione_sociale: p.cliente.ragione_sociale,
-      piva: p.cliente.piva,
-      data_scadenza: new Date(p.data_scadenza!).toLocaleDateString('it-IT'),
-      importo_netto: netto,
-      importo_iva,
-      importo_totale: Math.round((netto + importo_iva) * 100) / 100,
-      stato_pagamento: pag?.stato || 'N/D',
-      note: esclusi.length > 0
-        ? `Riacquisto cliente parziale (${totBeni - esclusi.length} di ${totBeni} dispositivi): acquisto da Grenke integrale`
-        : '',
-    };
-  });
+  return pratiche.map(p => rigaExport(p, p.pagamenti[0]?.stato || 'N/D'));
 }
 
 export async function generaExcel(

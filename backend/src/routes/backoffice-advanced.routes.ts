@@ -2249,6 +2249,7 @@ router.get('/reports/performance-agenti', async (req: AuthenticatedRequest, res:
 // ─── GRENKE EXPORT ────────────────────────────────────────────────────────
 
 import { previewExport, generaExcel, getStorico } from '../services/grenke-export.service.js';
+import { RUOLI_ANTEPRIMA_EXPORT, anteprimaExportGrenke } from '../services/grenke-export-anteprima.service.js';
 import { readFileSync } from 'fs';
 import { resolve as pathResolve, dirname as pathDirname } from 'path';
 import { fileURLToPath as pathFileURLToPath } from 'url';
@@ -2266,6 +2267,31 @@ router.get('/grenke-export/preview', async (req: AuthenticatedRequest, res: Resp
     res.json(rows);
   } catch (err) {
     console.error('[grenke-export/preview] Errore:', err);
+    res.status(500).json({ error: 'Errore interno' });
+  }
+});
+
+// GET /api/backoffice/grenke-export/anteprima-controlli?da=YYYY-MM-DD&a=YYYY-MM-DD
+// (Sprint 2C). Sola lettura, solo BACKOFFICE_INTERNO e ADMIN: per ogni pratica
+// che l'export metterebbe nel file, importo atteso dal cliente, incasso
+// registrato e importo verso Grenke, con gli incassi mancanti, parziali o
+// discordanti e il motivo; a parte i riacquisti del periodo non ancora pagati.
+// Non cambia la selezione ne' il file: vedi REGOLA_DA_CONFERMARE.
+router.get('/grenke-export/anteprima-controlli', async (req: AuthenticatedRequest, res: Response) => {
+  if (!RUOLI_ANTEPRIMA_EXPORT.includes((req.user as any)?.ruolo)) {
+    res.status(403).json({ error: 'L\'anteprima dei controlli è riservata a Backoffice interno e Admin' });
+    return;
+  }
+  try {
+    const { da, a } = req.query as { da?: string; a?: string };
+    const giorno = (g?: string) => typeof g === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(g) && !Number.isNaN(Date.parse(g));
+    if (!giorno(da) || !giorno(a)) {
+      res.status(400).json({ error: 'Parametri da e a obbligatori (formato AAAA-MM-GG)' });
+      return;
+    }
+    res.json(await anteprimaExportGrenke(da!, a!, ambienteVista(req)));
+  } catch (err) {
+    console.error('[grenke-export/anteprima-controlli] Errore:', err);
     res.status(500).json({ error: 'Errore interno' });
   }
 });
