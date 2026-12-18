@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 import { emailProviderPerAmbiente, pecProviderPerAmbiente } from '../providers/notification/email.provider.js';
 import { registraEvento } from './audit.service.js';
 import { prisma } from '../lib/db.js';
-import { formatBeniLista, formatBeniInclusi, beniEsclusi, formatBene, isRiacquistoParziale } from '../lib/beni.js';
+import { formatBeniLista, formatBeniInclusi, beniEsclusi, formatBene, isRiacquistoParziale, parseBeni } from '../lib/beni.js';
 import { origineCorrisponde, normalizzaOrigine } from '../lib/origine.js';
 import { variabiliSconto } from '../lib/sconto-nuovo-noleggio.js';
 import * as configService from './config.service.js';
@@ -19,8 +19,13 @@ import {
   termineNuovoInvio,
 } from '../lib/termine-scelta.js';
 import { scadenzaLinkPratica } from './termine-scelta.service.js';
+import { ivaSuNetto } from './pricing.service.js';
+import { sorgenteTemplateEmail } from './template-email.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+
+/** Marcatore nell'<head> della prima comunicazione con il layout di dicembre 2026: decide l'oggetto dell'email. */
+const MARCATORE_PRIMA_2026_12 = /<meta\s+name="eol-oggetto"\s+content="prima-2026-12"\s*\/?>/i;
 
 const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
@@ -190,6 +195,10 @@ export async function inviaComunicazioneIniziale(
 
 
   const sconto = await variabiliSconto(contratto);
+  // Prezzo IVA inclusa con la stessa aritmetica dell'importo che si paghera'
+  // (importiRiacquisto): la mail mostra imponibile + IVA e il totale.
+  const prezzoIvato = await ivaSuNetto(Number(contratto.pricing_riacquisto));
+  const ivaPercentuale = await configService.getNumero('pricing.iva_percentuale', 22);
 
   const templateVars = {
     ...sconto,
@@ -204,6 +213,8 @@ export async function inviaComunicazioneIniziale(
     numero_contratto_nsm: contratto.contratto_nsm_id,
     data_scadenza: formatDate(dataScadenza),
     beni: beniFormatted,
+    // Un bene per riga nella prima comunicazione; vuoto = il template usa `beni`
+    beni_elenco: parseBeni(contratto.beni_json).map(formatBene),
     cliente_iol: clienteIol,
     link_nuovo_noleggio: linkNuovoNoleggio,
     email_nuovo_noleggio: await configService.getTesto('recapiti.email', 'info@noleggiosumisura.it'),
@@ -212,6 +223,8 @@ export async function inviaComunicazioneIniziale(
     beni_da_restituire: beniDaRestituire,
     monte_canoni: formatEur(Number(contratto.monte_canoni)),
     pricing_riacquisto: formatEur(Number(contratto.pricing_riacquisto)),
+    pricing_riacquisto_ivato: formatEur(prezzoIvato.importo_totale),
+    iva_percentuale: ivaPercentuale.toLocaleString('it-IT'),
     valore_gift_card: formatEur(Number(contratto.valore_gift_card)),
     valore_sconto_bronze: formatEur(Number(contratto.valore_gift_card)),
     link_area_cliente: `${FRONTEND_URL}/pratica/${token}`,
@@ -219,11 +232,8 @@ export async function inviaComunicazioneIniziale(
     link_opt_out: `${BACKEND_URL}/api/clienti/opt-out?token=${optOutToken}`,
   };
 
-  let templateHtml = await configService.getHtml('email.comunicazione_iniziale');
-  if (!templateHtml) {
-    const templatePath = resolve(__dirname, '../../../templates/email/comunicazione_iniziale.html');
-    templateHtml = readFileSync(templatePath, 'utf-8');
-  }
+  // Per ambiente (template-email.service): TEST il layout nuovo del file, LIVE la riga DB o la copia storica.
+  const templateHtml = await sorgenteTemplateEmail('email.comunicazione_iniziale', contratto.ambiente);
   const html = Handlebars.compile(templateHtml)(templateVars);
 
   // Il canale PEC usa un template istituzionale dedicato (sobrio, senza
@@ -235,7 +245,14 @@ export async function inviaComunicazioneIniziale(
   }
   const htmlPec = Handlebars.compile(templatePecHtml)(templateVars);
 
-  const oggetto = `Comunicazione relativa al Suo contratto di locazione operativa n. ${contratto.contratto_grenke_id} in scadenza`;
+  // Oggetto per canale. La PEC mantiene l'oggetto istituzionale di sempre.
+  // L'email segue il template davvero selezionato: con il marcatore del layout
+  // di dicembre 2026 riporta numero e termine; senza (riga storica, copia
+  // storica dei LIVE, riga personalizzata) resta l'oggetto di prima.
+  const oggettoPec = `Comunicazione relativa al Suo contratto di locazione operativa n. ${contratto.contratto_grenke_id} in scadenza`;
+  const oggettoEmail = MARCATORE_PRIMA_2026_12.test(templateHtml)
+    ? `Contratto ${contratto.contratto_grenke_id} in scadenza — scelta entro il ${formatGiornoIt(termine.ultimoGiorno)}`
+    : oggettoPec;
 
   let destinatari: Array<{ email: string; canale: string }> = [
     { email: contratto.cliente.email, canale: 'EMAIL' },
@@ -263,6 +280,7 @@ export async function inviaComunicazioneIniziale(
     const pecPerPratica = pecProviderPerAmbiente(contratto.ambiente);
     const provider = isPec && pecPerPratica ? pecPerPratica : emailProviderPerAmbiente(contratto.ambiente);
     const corpo = isPec ? htmlPec : html;
+    const oggetto = isPec ? oggettoPec : oggettoEmail;
     const sendResult = await provider.send(dest.email, oggetto, corpo);
 
     await prisma.comunicazione.create({

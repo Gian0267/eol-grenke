@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Comunicazione fine contratto</title>
+</head>
+<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:Arial,Helvetica,sans-serif;">
+  <!-- Fascia di testata a tutta larghezza: dentro la scheda da 600px il fondo
+       scuro finiva dove finiva l'immagine, e nei client con la finestra larga
+       si vedeva il bianco di fianco. Qui la fascia e' una riga della tabella
+       esterna, quindi arriva ai bordi qualunque sia la larghezza. -->
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#14233c;">
+    <tr>
+      <td align="center" style="padding:0;font-size:0;line-height:0;">
+        <img src="https://eol.noleggiosumisura.it/header-email.png" alt="Noleggio Su Misura &mdash; a brand of Integra Systems" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0;margin:0 auto;">
+      </td>
+    </tr>
+  </table>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;">
+    <tr>
+      <td align="center" style="padding:24px 16px;">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;max-width:600px;">
+
+
+          <!-- Body -->
+          <tr>
+            <td style="padding:32px;">
+
+              <!-- Greeting -->
+              <p style="margin:0 0 16px;color:#1a3a52;font-size:15px;line-height:1.6;">
+                Gentile <strong>{{ragione_sociale}}</strong>,
+              </p>
+              <p style="margin:0 0 16px;color:#374151;font-size:15px;line-height:1.6;">
+                come gi&agrave; anticipato da Grenke Italia (nostro partner finanziario),
+                il Suo contratto di locazione operativa
+                n. <strong>{{numero_contratto_grenke}}</strong>
+                giunger&agrave; a scadenza il <strong>{{data_scadenza}}</strong>.
+              </p>
+              <p style="margin:0 0 24px;color:#374151;font-size:15px;line-height:1.6;">
+                In qualit&agrave; di partner autorizzato Grenke per la gestione della
+                fase di fine contratto, Le scriviamo per presentarLe le opzioni disponibili.
+              </p>
+
+              <!-- Beni -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+                <tr>
+                  <td style="background-color:#f0f4f8;padding:16px 20px;border-radius:6px;border-left:4px solid #1a3a52;">
+                    <p style="margin:0 0 4px;color:#1a3a52;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;">Beni oggetto del contratto</p>
+                    <p style="margin:0;color:#374151;font-size:15px;">{{beni}}</p>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Opzioni -->
+              <p style="margin:0 0 16px;color:#1a3a52;font-size:17px;font-weight:700;">Le Sue opzioni:</p>
+
+              {{#if opzione_rinnovo_attiva}}
+              <!-- Opzione Rinnovo (verde) — visibile solo se il flag "Opzione Rinnovo attiva" è ON -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:12px;">
+                <tr>
+                  <td style="background-color:#f0fdf4;padding:16px 20px;border-radius:6px;border-left:4px solid #16a34a;">
+                    <p style="margin:0 0 6px;color:#16a34a;font-size:14px;font-weight:700;">OPZIONE 1 &mdash; FAI UN NUOVO CONTRATTO CON NOI</p>
+                    <p style="margin:0;color:#374151;font-size:14px;line-height:1.5;">
+                      Stipuli un nuovo contratto FLEX su dispositivi aggiornati, scegliendo
+                      modelli, quantit&agrave; e durata in base alle Sue esigenze.
+                    </p>
+                    <p style="margin:8px 0 0;color:#16a34a;font-size:13px;font-weight:700;">&#x2B50; SCELTA CONSIGLIATA</p>
+                  </td>
+                </tr>
+              </table>
+              {{/if}}
+
+              <!-- Opzione Acquisto (blu) -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:12px;">
+                <tr>
+                  <td style="background-color:#eff6ff;padding:16px 20px;border-radius:6px;border-left:4px solid #2563eb;">
+                    <p style="margin:0 0 6px;color:#2563eb;font-size:14px;font-weight:700;">OPZIONE {{num_opzione_riacquisto}} &mdash; ACQUISTA IL BENE ATTUALE</p>
+                    <p style="margin:0;color:#374151;font-size:14px;line-height:1.5;">
+                      Prezzo: <strong>&euro;{{pricing_riacquisto}} + IVA</strong><br>
+                      Pagamento tramite bonifico istantaneo.<br>
+                      {{#if riacquisto_parziale}}L'acquisto riguarda i soli dispositivi concordati con il nostro consulente: <strong>{{beni_riacquisto}}</strong>. Gli altri dovranno essere restituiti a fine contratto.{{else}}L'acquisto riguarda <strong>tutti i beni del contratto</strong>: non &egrave; possibile acquistarne solo una parte.{{/if}}
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Opzione Contatto (giallo) -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:12px;">
+                <tr>
+                  <td style="background-color:#fefce8;padding:16px 20px;border-radius:6px;border-left:4px solid #ca8a04;">
+                    <p style="margin:0 0 6px;color:#ca8a04;font-size:14px;font-weight:700;">OPZIONE {{num_opzione_contatto}} &mdash; RICHIEDI UN CONTATTO PERSONALIZZATO</p>
+                    <p style="margin:0;color:#374151;font-size:14px;line-height:1.5;">
+                      Un nostro consulente La contatter&agrave; per valutare insieme la soluzione migliore.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Opzione Restituzione (rosso) -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+                <tr>
+                  <td style="background-color:#fef2f2;padding:16px 20px;border-radius:6px;border-left:4px solid #dc2626;">
+                    <p style="margin:0 0 6px;color:#dc2626;font-size:14px;font-weight:700;">OPZIONE {{num_opzione_restituzione}} &mdash; RESTITUISCI IL BENE</p>
+                    <p style="margin:0;color:#374151;font-size:14px;line-height:1.5;">
+                      Riconsegna il bene secondo le istruzioni che Le forniremo.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Quarta opzione: acquisto a prezzo ridotto con un nuovo noleggio.
+                   Il link alla piattaforma NON e' qui: si ottiene solo scegliendo
+                   l'opzione nell'area riservata, cosi' ogni registrazione resta
+                   attribuibile al cliente e al suo agente. -->
+              {{#if sconto_attivo}}
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+                <tr>
+                  <td style="border-left:4px solid #0B7FA6;background-color:#ecfeff;padding:16px 20px;border-radius:0 6px 6px 0;">
+                    <p style="margin:0 0 8px;color:#0B7FA6;font-size:14px;font-weight:700;">OPZIONE {{num_opzione_nuovo_noleggio}} &mdash; ACQUISTA A PREZZO RIDOTTO CON UN NUOVO NOLEGGIO</p>
+                    <p style="margin:0 0 10px;color:#374151;font-size:14px;line-height:1.6;">
+                      Se ordina un nuovo noleggio, la finanziaria lo approva e Lei lo firma entro il
+                      <strong>{{sconto_data_limite}}</strong>, il prezzo di acquisto dei beni attuali scende da
+                      <strong>&euro; {{pricing_riacquisto}}</strong> a
+                      <strong style="color:#0B7FA6;">&euro; {{prezzo_riacquisto_scontato}}</strong>:
+                      risparmia <strong>&euro; {{sconto_euro}}</strong>.
+                    </p>
+                    <p style="margin:0;color:#6b7280;font-size:13px;line-height:1.6;">
+                      Scelga questa opzione nella Sua area riservata: le mostreremo come configurare il nuovo
+                      noleggio. Fa fede la data della firma del contratto, non quella dell&rsquo;ordine.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+              {{/if}}
+
+              <!-- CTA Button -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+                <tr>
+                  <td align="center">
+                    <a href="{{{link_area_cliente}}}" target="_blank" style="display:inline-block;background-color:#0B7FA6;color:#ffffff;text-decoration:none;padding:16px 40px;border-radius:6px;font-size:16px;font-weight:700;letter-spacing:0.3px;">SCEGLI LA TUA OPZIONE</a>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Deadline warning -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+                <tr>
+                  <td style="background-color:#fff7ed;padding:16px 20px;border-radius:6px;border:1px solid #fed7aa;">
+                    <p style="margin:0 0 8px;color:#c2410c;font-size:14px;font-weight:700;">&#x23F0; Termine per la scelta: {{deadline_decisione}}</p>
+                    <p style="margin:0;color:#9a3412;font-size:13px;line-height:1.5;">
+                      <strong>&#x26A0;&#xFE0F; IMPORTANTE:</strong> in assenza di scelta entro la deadline, il contratto
+                      proseguir&agrave; in proroga con canoni invariati per 6 mesi, dopo i quali
+                      non sar&agrave; pi&ugrave; possibile esercitare le opzioni qui presentate.
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+
+              <!-- Closing -->
+              <p style="margin:0;color:#374151;font-size:15px;line-height:1.6;">
+                Cordiali saluti,<br>
+                <strong>Il Team Noleggio Su Misura</strong>
+              </p>
+
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color:#f8fafc;padding:20px 32px;border-top:1px solid #e5e7eb;">
+              <p style="margin:0 0 4px;color:#64748b;font-size:13px;text-align:center;">
+                Integra Systems Srl &mdash; Via Tunisia 5, Collegno (TO) &mdash; P.IVA 12711040019
+              </p>
+              <p style="margin:0 0 12px;color:#64748b;font-size:13px;text-align:center;">
+                Tel: 011 4557949 &nbsp;|&nbsp; <a href="mailto:info@noleggiosumisura.it" style="color:#2563eb;text-decoration:none;">info@noleggiosumisura.it</a>
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

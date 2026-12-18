@@ -255,11 +255,20 @@ export interface ImportiRiacquisto extends PrezzoRiacquisto {
  */
 export async function importiRiacquisto(c: ContrattoPerPrezzo): Promise<ImportiRiacquisto> {
   const prezzo = await prezzoRiacquisto(c);
+  return { ...prezzo, ...await ivaSuNetto(prezzo.netto) };
+}
+
+/**
+ * IVA e totale di un imponibile, con la stessa aritmetica di importiRiacquisto
+ * (che la usa): al centesimo, aliquota da `pricing.iva_percentuale`. Serve a
+ * chi mostra un prezzo IVA inclusa prima che sia l'importo da pagare (es. il
+ * prezzo agevolato nella prima comunicazione).
+ */
+export async function ivaSuNetto(netto: number): Promise<{ importo_netto: number; importo_iva: number; importo_totale: number }> {
   const ivaPerc = await configService.getNumero('pricing.iva_percentuale', 22) / 100;
-  const centNetto = Math.round(prezzo.netto * 100);
+  const centNetto = Math.round(netto * 100);
   const centIva = Math.round(centNetto * ivaPerc);
   return {
-    ...prezzo,
     importo_netto: centNetto / 100,
     importo_iva: centIva / 100,
     importo_totale: (centNetto + centIva) / 100,

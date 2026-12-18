@@ -1,126 +1,133 @@
 <!DOCTYPE html>
-<html lang="it">
+<html lang="it" xmlns="http://www.w3.org/1999/xhtml" xmlns:o="urn:schemas-microsoft-com:office:office">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Promemoria contratto in scadenza</title>
+  <meta name="x-apple-disable-message-reformatting">
+  <meta name="format-detection" content="telephone=no,date=no,address=no,email=no">
+  <meta name="color-scheme" content="light">
+  <meta name="supported-color-schemes" content="light">
+  <!-- Marcatore del layout: con questo lo scheduler usa l'oggetto nuovo
+       (oggettoSollecito). Una riga senza (storica, ripristinata o
+       personalizzata prima dell'aggiornamento) mantiene l'oggetto di prima. -->
+  <meta name="eol-oggetto" content="solleciti-2026-12">
+  <title>Contratto {{numero_contratto_grenke}} in scadenza</title>
+  <!--[if mso]><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml><![endif]-->
+  <!-- 3° sollecito (T-45): il termine si avvicina; proroga in evidenza. Stessa cornice della prima comunicazione; colori del
+       sollecito dal mockup. Il termine resta gg/mm/aaaa dopo l'etichetta
+       «Termine per la scelta»: il sistema lo rilegge dall'HTML inviato.
+       Nessun'altra data dopo «scelta entro il» o «dopo il». -->
+  <style>
+    :root { color-scheme: light; supported-color-schemes: light; }
+    /* Sotto i 700 px la scheda occupa tutto lo schermo e il pulsante va sotto
+       il termine. Senza media query i blocchi vanno comunque a capo. */
+    @media screen and (max-width: 699px) {
+      .fondo { background-color: #ffffff !important; }
+      .esterno { padding: 0 !important; }
+      .contenitore { width: 100% !important; max-width: 100% !important; border: 0 !important; border-radius: 0 !important; }
+      .testata { padding: 15px 19px !important; border-radius: 0 !important; }
+      .logo { width: 154px !important; }
+      .scheda { padding: 20px 19px 22px !important; }
+      .titolo { font-size: 25px !important; }
+      .colonna { display: block !important; width: 100% !important; max-width: 100% !important; }
+      .azione { padding: 12px 13px !important; }
+      .data-termine { font-size: 22px !important; }
+      .destra { text-align: left !important; }
+      .pulsante { padding-top: 8px !important; }
+      .pulsante a { display: block !important; }
+      .piede { padding: 12px 19px !important; border-radius: 0 !important; }
+    }
+  </style>
 </head>
-<body style="margin:0;padding:0;background-color:#f4f4f5;font-family:Arial,Helvetica,sans-serif;">
-  <!-- Fascia di testata a tutta larghezza: dentro la scheda da 600px il fondo
-       scuro finiva dove finiva l'immagine, e nei client con la finestra larga
-       si vedeva il bianco di fianco. Qui la fascia e' una riga della tabella
-       esterna, quindi arriva ai bordi qualunque sia la larghezza. -->
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#14233c;">
-    <tr>
-      <td align="center" style="padding:0;font-size:0;line-height:0;">
-        <img src="https://eol.noleggiosumisura.it/header-email.png" alt="Noleggio Su Misura &mdash; a brand of Integra Systems" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0;margin:0 auto;">
-      </td>
-    </tr>
-  </table>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f5;">
-    <tr>
-      <td align="center" style="padding:24px 16px;">
-        <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background-color:#ffffff;border-radius:8px;overflow:hidden;max-width:600px;">
+<body class="fondo" style="margin:0;padding:0;background-color:#e9eef5;color:#172a42;font-family:Arial,Helvetica,sans-serif;-webkit-text-size-adjust:100%;">
+  <!-- Anteprima nella lista dei messaggi (non visibile nel corpo) -->
+  <div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#e9eef5;">
+    Contratto n. {{numero_contratto_grenke}}: si avvicina il termine per scegliere, {{deadline_decisione}}.
+  </div>
 
+  <table role="presentation" class="fondo" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#e9eef5;">
+    <tr>
+      <td class="esterno" align="center" style="padding:24px 12px;">
+        <!--[if mso]><table role="presentation" width="680" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+        <table role="presentation" class="contenitore" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:680px;background-color:#ffffff;border:1px solid #d6e0ec;border-radius:17px;border-collapse:separate;">
 
-          <!-- Body -->
+          <!-- Testata con il logo -->
           <tr>
-            <td style="padding:32px;">
+            <td class="testata" style="background-color:#15233e;padding:18px 34px;border-bottom:3px solid #43c9ea;border-radius:16px 16px 0 0;">
+              <img class="logo" src="https://eol.noleggiosumisura.it/logo-email.png" width="184" alt="Noleggio Su Misura" style="display:block;width:184px;max-width:100%;height:auto;border:0;outline:none;text-decoration:none;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:20px;font-weight:700;">
+            </td>
+          </tr>
 
-              <p style="margin:0 0 16px;color:#1a3a52;font-size:15px;line-height:1.6;">
-                Gentile <strong>{{ragione_sociale}}</strong>,
-              </p>
-              <p style="margin:0 0 16px;color:#374151;font-size:15px;line-height:1.6;">
-                La contattiamo nuovamente in merito al Suo contratto
-                n. <strong>{{numero_contratto_grenke}}</strong> con <strong>Grenke Italia</strong>.
-                La scadenza del <strong>{{data_scadenza}}</strong> si avvicina
-                e <strong>non abbiamo ancora ricevuto la Sua scelta</strong>.
-              </p>
+          <!-- Corpo -->
+          <tr>
+            <td class="scheda" style="padding:26px 34px 28px;">
 
-              <!-- Avviso urgenza -->
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
+              <p style="margin:0 0 6px;color:#496582;font-size:11px;line-height:1.4;font-weight:700;letter-spacing:1.05px;text-transform:uppercase;">Contratto n. {{numero_contratto_grenke}}</p>
+              <h1 class="titolo" style="margin:0 0 10px;color:#112239;font-family:Arial,Helvetica,sans-serif;font-size:29px;line-height:1.14;font-weight:700;letter-spacing:-0.65px;">Si avvicina il termine per scegliere</h1>
+              <p style="margin:0 0 4px;color:#33475e;font-size:15px;line-height:1.5;word-break:break-word;overflow-wrap:anywhere;">Gentile <strong style="color:#172a42;">{{ragione_sociale}}</strong>,</p>
+              <p style="margin:0;color:#33475e;font-size:14px;line-height:1.55;">La Sua scelta per il contratto con Grenke Italia in scadenza il <strong style="color:#172a42;">{{data_scadenza}}</strong> &egrave; ancora in sospeso.</p>
+
+              <!-- Termine per la scelta e unico pulsante, prima delle opzioni -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:14px 0 0;border-collapse:separate;">
                 <tr>
-                  <td style="background-color:#fff7ed;padding:16px 20px;border-radius:6px;border:1px solid #fed7aa;">
-                    <p style="margin:0 0 8px;color:#c2410c;font-size:14px;font-weight:700;">&#x23F0; La deadline si avvicina</p>
-                    <p style="margin:0;color:#9a3412;font-size:14px;line-height:1.5;">
-                      Mancano poche settimane al termine utile per scegliere.
-                      Dopo il <strong>{{deadline_decisione}}</strong>, se non avremo
-                      ricevuto la Sua preferenza, il contratto proseguir&agrave;
-                      automaticamente in proroga per 6 mesi con canoni invariati.
-                    </p>
+                  <td class="azione" style="background-color:#fff7e8;border:1px solid #efd9a9;border-radius:8px;padding:13px 15px;font-size:0;line-height:0;">
+                    <!--[if mso]><table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td width="320" valign="middle"><![endif]-->
+                    <div class="colonna" style="display:inline-block;width:100%;max-width:320px;vertical-align:middle;">
+                      <p style="margin:0;color:#704a0f;font-size:10px;line-height:1.4;font-weight:700;letter-spacing:0.8px;text-transform:uppercase;">Termine per la scelta</p>
+                      <p class="data-termine" style="margin:0;color:#132c48;font-size:23px;line-height:1.2;font-weight:700;">{{deadline_decisione}}</p>
+                    </div>
+                    <!--[if mso]></td><td width="256" valign="middle" align="right"><![endif]-->
+                    <div class="colonna destra" style="display:inline-block;width:100%;max-width:256px;vertical-align:middle;text-align:right;">
+                      <div class="pulsante">
+                        <!--[if mso]><v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" href="{{{link_area_cliente}}}" style="height:40px;v-text-anchor:middle;width:236px;" arcsize="13%" stroke="f" fillcolor="#075784"><center style="color:#ffffff;font-family:Arial,sans-serif;font-size:14px;font-weight:bold;">Acceda all&rsquo;area riservata &rarr;</center></v:roundrect><![endif]-->
+                        <!--[if !mso]><!-->
+                        <a href="{{{link_area_cliente}}}" style="display:inline-block;background-color:#075784;color:#ffffff;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.4;font-weight:700;text-align:center;text-decoration:none;padding:9px 13px;border-radius:5px;">Acceda all&rsquo;area riservata&nbsp;&nbsp;&rarr;</a>
+                        <!--<![endif]-->
+                      </div>
+                    </div>
+                    <!--[if mso]></td></tr></table><![endif]-->
                   </td>
                 </tr>
               </table>
 
-              <p style="margin:0 0 16px;color:#374151;font-size:15px;line-height:1.6;">
-                La procedura &egrave; semplice e richiede pochi minuti.
-                Acceda alla Sua area riservata per visualizzare le opzioni e confermare la Sua scelta:
-              </p>
+              <!-- Le opzioni in una riga, con il prezzo di acquisto -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:7px 0 0;">
+                <tr>
+                  <td style="border-bottom:1px solid #dfe7ef;padding:11px 0;">
+                    <p style="margin:0;color:#39516a;font-size:13px;line-height:1.5;"><strong style="color:#1b3652;">Le Sue opzioni</strong> &middot; {{#if opzione_rinnovo_attiva}}Fare un nuovo contratto con noi &middot; {{/if}}Acquistare i beni &middot; Parlare con un consulente &middot; Restituire i beni</p>
+                    <p style="margin:3px 0 0;color:#4f6277;font-size:12px;line-height:1.5;">{{#if riacquisto_parziale}}L&rsquo;acquisto riguarda i soli dispositivi concordati con il nostro consulente ({{beni_riacquisto}}){{else}}L&rsquo;acquisto riguarda tutti i beni del contratto{{/if}}: &euro;&nbsp;{{pricing_riacquisto}} + IVA{{#if pricing_riacquisto_ivato}} (&euro;&nbsp;{{pricing_riacquisto_ivato}} IVA {{iva_percentuale}}% inclusa){{/if}}.</p>
+                  </td>
+                </tr>
+              </table>
 
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:12px 0 0;border-collapse:separate;">
+                <tr>
+                  <td style="background-color:#fff7e8;border:1px solid #efd9a9;border-radius:8px;padding:10px 12px;">
+                    <h3 style="margin:0 0 3px;color:#704a0f;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.4;font-weight:700;">Se non comunica una scelta</h3>
+                    <p style="margin:0;color:#32485f;font-size:13px;line-height:1.5;">Se non riceveremo la Sua scelta entro il termine, il contratto proseguir&agrave; automaticamente in proroga per <strong>sei mesi a canoni invariati</strong>.</p>
+                  </td>
+                </tr>
+              </table>
               {{#if sconto_attivo}}
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:20px;">
-                <tr>
-                  <td style="border:1px solid #d7dce1;border-radius:6px;padding:14px 18px;">
-                    <p style="margin:0;color:#374151;font-size:14px;line-height:1.6;">
-                      <strong>Ultimi giorni per lo sconto.</strong> Se il nuovo contratto viene approvato dalla
-                      finanziaria e da Lei firmato entro il {{sconto_data_limite}}, il prezzo di acquisto &egrave;
-                      <strong style="color:#0B7FA6;">&euro; {{prezzo_riacquisto_scontato}}</strong>
-                      invece di &euro; {{pricing_riacquisto}}. Dopo quella data vale il prezzo pieno.
-                      <a href="{{{link_area_cliente}}}" target="_blank" style="color:#0B7FA6;font-weight:700;">Scelga l&rsquo;opzione nell&rsquo;area riservata</a>
-                    </p>
-                  </td>
-                </tr>
-              </table>
+              <p style="margin:9px 0 0;color:#38536c;font-size:12px;line-height:1.5;"><strong>Acquisto agevolato.</strong> Con un nuovo noleggio approvato dalla finanziaria e firmato entro il <strong>{{sconto_data_limite}}</strong>, il prezzo di acquisto &egrave; <strong>&euro;&nbsp;{{prezzo_riacquisto_scontato}} + IVA</strong>{{#if prezzo_riacquisto_scontato_ivato}} (&euro;&nbsp;{{prezzo_riacquisto_scontato_ivato}} IVA {{iva_percentuale}}% inclusa){{/if}} invece di &euro;&nbsp;{{pricing_riacquisto}} + IVA. Dopo quella data vale il prezzo pieno.</p>
               {{/if}}
 
-              <!-- Opzioni sintetiche -->
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
-                <tr>
-                  <td style="padding:0 0 8px;">
-                    <p style="margin:0;color:#374151;font-size:14px;line-height:1.8;">
-                      {{#if opzione_rinnovo_attiva}}<strong>Rinnovo</strong> &mdash; nuovo contratto su dispositivi aggiornati<br>{{/if}}
-                      <strong>Acquisto</strong> &mdash; il bene diventa Suo a &euro;{{pricing_riacquisto}} + IVA <span style="color:#6b7280;">({{#if riacquisto_parziale}}solo: {{beni_riacquisto}}{{else}}tutti i beni del contratto, non &egrave; possibile acquistarne solo una parte{{/if}})</span><br>
-                      <strong>Contatto</strong> &mdash; parliamone insieme, senza impegno<br>
-                      <strong>Restituzione</strong> &mdash; restituisca il bene a fine contratto
-                    </p>
-                  </td>
-                </tr>
-              </table>
-
-              <!-- CTA Button -->
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:24px;">
-                <tr>
-                  <td align="center">
-                    <a href="{{{link_area_cliente}}}" target="_blank" style="display:inline-block;background-color:#c2410c;color:#ffffff;text-decoration:none;padding:16px 40px;border-radius:6px;font-size:16px;font-weight:700;letter-spacing:0.3px;">SCEGLI LA TUA OPZIONE</a>
-                  </td>
-                </tr>
-              </table>
-
-              <p style="margin:0 0 24px;color:#6b7280;font-size:13px;line-height:1.5;text-align:center;">
-                Termine per la scelta: <strong>{{deadline_decisione}}</strong>
-              </p>
-
-              <p style="margin:0;color:#374151;font-size:15px;line-height:1.6;">
+              <p style="margin:14px 0 0;color:#314962;font-size:13px;line-height:1.5;">
                 Cordiali saluti,<br>
                 <strong>Il Team Noleggio Su Misura</strong>
               </p>
-
             </td>
           </tr>
 
-          <!-- Footer -->
+          <!-- Pie' di pagina -->
           <tr>
-            <td style="background-color:#f8fafc;padding:20px 32px;border-top:1px solid #e5e7eb;">
-              <p style="margin:0 0 4px;color:#64748b;font-size:13px;text-align:center;">
-                Integra Systems Srl &mdash; Via Tunisia 5, Collegno (TO) &mdash; P.IVA 12711040019
-              </p>
-              <p style="margin:0 0 12px;color:#64748b;font-size:13px;text-align:center;">
-                Tel: 011 4557949 &nbsp;|&nbsp; <a href="mailto:info@noleggiosumisura.it" style="color:#2563eb;text-decoration:none;">info@noleggiosumisura.it</a>
-              </p>
+            <td class="piede" style="background-color:#eff3f8;padding:13px 34px 15px;border-radius:0 0 16px 16px;">
+              <p style="margin:0;color:#4a5e75;font-size:11px;line-height:1.6;"><strong style="color:#243d57;">Integra Systems Srl</strong> &middot; Via Tunisia 5, Collegno (TO) &middot; P. IVA 12711040019</p>
+              <p style="margin:0;color:#4a5e75;font-size:11px;line-height:1.6;">011 4557949 &middot; <a href="mailto:info@noleggiosumisura.it" style="color:#12547d;text-decoration:underline;">info@noleggiosumisura.it</a></p>
             </td>
           </tr>
-
         </table>
+        <!--[if mso]></td></tr></table><![endif]-->
       </td>
     </tr>
   </table>

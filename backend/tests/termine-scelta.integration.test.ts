@@ -319,7 +319,7 @@ test('termine della scelta: invii, area cliente, scelte, scheduler e ricostruzio
     const prima = inviate.length;
     const r = await scheduler('2026-11-27T01:00:00Z'); // T-35: sollecito 4 ed escalation T-35
     const nuove = inviate.slice(prima);
-    const sollecito = (p: { cliente: { email: string } }) => nuove.find(m => m.to === p.cliente.email && /Promemoria/.test(m.subject));
+    const sollecito = (p: { cliente: { email: string } }) => nuove.find(m => m.to === p.cliente.email && /^Promemoria: contratto | — ultimo promemoria, scelta entro il /.test(m.subject)); // LIVE: oggetto del template in servizio
     assert.deepEqual(giorniTermineNelTesto(sollecito(p1)!.html), ['2026-12-02']);
     assert.deepEqual(giorniTermineNelTesto(sollecito(p5)!.html), ['2026-12-11']); // storico: mai ricalcolato
     assert.equal(sollecito(p7), undefined, 'opt-out');
@@ -550,7 +550,11 @@ test('termine della scelta: invii, area cliente, scelte, scheduler e ricostruzio
       const [dentro, fuori] = [await nuovaPratica({ scadenza: new Date(c.scadenza) }), await nuovaPratica({ scadenza: new Date(c.scadenza) })];
       const prima = inviate.length;
       for (const p of [dentro, fuori]) assert.equal((await inviaComunicazioneIniziale(p.id)).success, true);
-      for (const m of inviate.slice(prima)) assert.match(m.html, new RegExp(`Termine per la scelta: ${c.it.replace(/\//g, '\\/')}`));
+      // Il giorno comunicato, letto dall'HTML inviato come fa la ricostruzione storica
+      for (const m of inviate.slice(prima)) {
+        assert.ok(m.html.includes(c.it), c.it);
+        assert.deepEqual(giorniTermineNelTesto(m.html), [c.giorno]);
+      }
       assert.equal((await leggi(dentro.id)).termine_scelta_giorno, c.giorno);
 
       adesso(new Date(T(c.chiusura) - 1).toISOString());

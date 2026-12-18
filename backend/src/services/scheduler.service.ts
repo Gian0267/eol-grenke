@@ -11,7 +11,7 @@ import { prisma } from '../lib/db.js';
 import { formatBeniLista, formatBeniInclusi, beniEsclusi, formatBene, isRiacquistoParziale } from '../lib/beni.js';
 import { variabiliSconto } from '../lib/sconto-nuovo-noleggio.js';
 import * as configService from './config.service.js';
-import { importiRiacquisto, prezzoRiacquisto } from './pricing.service.js';
+import { importiRiacquisto, ivaSuNetto, prezzoRiacquisto } from './pricing.service.js';
 import { pagamentoOnlineAttivo as pagamentoOnlineAttivoPer } from './payment.service.js';
 import { termineRaggiunto, type TermineScelta } from '../lib/scadenze-eol.js';
 import { formatGiornoIt, termineDellaPratica } from '../lib/termine-scelta.js';
@@ -23,6 +23,7 @@ import {
   ESCALATION_DEFS, SOLLECITO_DEFS, assegnatarioEscalation, diffDays, leggiRegoleGiro, motivoPerNonInvitare, pianificaPagamenti,
   pianificaPraticheSenzaScelta, scadenzaLinkSecondi, statoLinkCliente, tokenSalvatoRiusabile, type AzioneSaltata, type RegoleGiro,
 } from './scheduler-piano.service.js';
+import { sorgenteTemplateEmail } from './template-email.service.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -34,12 +35,43 @@ const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 // per il destinatario (43 comunicazioni cosi' fino al 01/09/2026).
 const BACKEND_URL = FRONTEND_URL;
 
+/**
+ * Il testo del template che si usera': la riga DB se c'e', altrimenti il file
+ * di riserva. Per i solleciti dipende dall'ambiente della pratica
+ * (template-email.service): TEST il layout nuovo, LIVE riga o copia storica.
+ */
+async function sorgenteTemplate(chiaveEmail: string, ambiente?: string): Promise<string> {
+  return sorgenteTemplateEmail(chiaveEmail, ambiente);
+}
+
 async function loadTemplateFromDb(chiaveEmail: string): Promise<HandlebarsTemplateDelegate> {
-  const html = await configService.getHtml(chiaveEmail);
-  if (html) return Handlebars.compile(html);
-  const name = chiaveEmail.replace('email.', '');
-  const templatePath = resolve(__dirname, `../../../templates/email/${name}.html`);
-  return Handlebars.compile(readFileSync(templatePath, 'utf-8'));
+  return Handlebars.compile(await sorgenteTemplate(chiaveEmail));
+}
+
+/**
+ * I template dei solleciti del layout di dicembre 2026 portano questo
+ * marcatore nell'<head>. L'oggetto segue il template davvero selezionato:
+ * con il marcatore quello nuovo, senza (riga storica, ripristinata o
+ * personalizzata dal pannello prima dell'aggiornamento) quello di prima.
+ * Nessuna dipendenza dalla cronologia Git all'invio.
+ */
+const MARCATORE_SOLLECITI_2026_12 = /<meta\s+name="eol-oggetto"\s+content="solleciti-2026-12"\s*\/?>/i;
+
+export type LayoutSollecito = 'SOLLECITI_2026_12' | 'PRECEDENTE';
+
+export function layoutSollecito(sorgente: string): LayoutSollecito {
+  return MARCATORE_SOLLECITI_2026_12.test(sorgente) ? 'SOLLECITI_2026_12' : 'PRECEDENTE';
+}
+
+interface TemplateSollecito { compila: HandlebarsTemplateDelegate; layout: LayoutSollecito }
+
+type AmbienteTemplate = 'TEST' | 'LIVE';
+const ambienteTemplate = (ambiente: string | null | undefined): AmbienteTemplate => (ambiente === 'TEST' ? 'TEST' : 'LIVE');
+const chiaveSollecito = (ambiente: AmbienteTemplate, tipo: string) => `${ambiente}:${tipo}`;
+
+async function caricaTemplateSollecito(chiaveEmail: string, ambiente: AmbienteTemplate): Promise<TemplateSollecito> {
+  const sorgente = await sorgenteTemplate(chiaveEmail, ambiente);
+  return { compila: Handlebars.compile(sorgente), layout: layoutSollecito(sorgente) };
 }
 
 async function loadScriptFromDb(chiaveScript: string): Promise<string> {
@@ -191,11 +223,16 @@ export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = 
   // Le decisioni le prende il piano (scheduler-piano.service), lo stesso che
   // mostra l'anteprima; qui si caricano i testi e si esegue.
   let regole: RegoleGiro;
-  const templateSolleciti = new Map<string, HandlebarsTemplateDelegate>();
+  const templateSolleciti = new Map<string, TemplateSollecito>();
   const scriptEscalation = new Map<string, string>();
   let notificaAgenteTemplate: HandlebarsTemplateDelegate;
   try {
-    for (const def of SOLLECITO_DEFS) templateSolleciti.set(def.tipo, await loadTemplateFromDb(def.emailKey));
+    // Un template per ambiente: le pratiche TEST provano il layout nuovo, le LIVE restano su quello in servizio.
+    for (const def of SOLLECITO_DEFS) {
+      for (const amb of ['LIVE', 'TEST'] as const) {
+        templateSolleciti.set(chiaveSollecito(amb, def.tipo), await caricaTemplateSollecito(def.emailKey, amb));
+      }
+    }
     notificaAgenteTemplate = await loadTemplateFromDb('email.notifica_agente_escalation');
     for (const def of ESCALATION_DEFS) scriptEscalation.set(def.tipo, await loadScriptFromDb(def.scriptKey));
     regole = await leggiRegoleGiro();
@@ -241,7 +278,7 @@ export async function runScheduler(referenceDate?: Date, opzioni: OpzioniGiro = 
       if (termineAttuale.ultimoGiorno !== termine.ultimoGiorno) {
         console.log(`[Scheduler] SOLLECITO ${def.tipo} per ${pratica.contratto_nsm_id}: termine cambiato nel frattempo (${termine.ultimoGiorno} -> ${termineAttuale.ultimoGiorno}), si comunica quello nuovo`);
       }
-      await inviaSollecito(pratica, termineAttuale, { tipo: def.tipo, template: def.emailKey, numero: def.numero }, templateSolleciti.get(def.tipo)!);
+      await inviaSollecito(pratica, termineAttuale, { tipo: def.tipo, template: def.emailKey, numero: def.numero }, templateSolleciti.get(chiaveSollecito(ambienteTemplate(pratica.ambiente), def.tipo))!);
       report.solleciti_inviati++;
     } catch (err) {
       const msg = `Errore sollecito ${def.tipo} per ${pratica.contratto_nsm_id}: ${err instanceof Error ? err.message : String(err)}`;
@@ -378,11 +415,30 @@ async function tokenClienteValido(pratica: any): Promise<string | null> {
   return token;
 }
 
+/**
+ * Oggetto del sollecito. Con il layout di dicembre 2026 cambia per ogni
+ * momento e riporta il termine che il messaggio comunica (gg/mm/aaaa); con un
+ * template di prima resta quello di sempre, uguale per i quattro.
+ */
+export function oggettoSollecito(
+  layout: LayoutSollecito,
+  numero: number,
+  v: { contrattoGrenke: string; termine: string; scadenza: string },
+): string {
+  if (layout === 'PRECEDENTE') return `Promemoria: contratto n. ${v.contrattoGrenke} in scadenza il ${v.scadenza}`;
+  switch (numero) {
+    case 1: return `Contratto ${v.contrattoGrenke} — promemoria per la scelta entro il ${v.termine}`;
+    case 2: return `Contratto ${v.contrattoGrenke} — siamo in attesa della Sua scelta`;
+    case 3: return `Contratto ${v.contrattoGrenke} — si avvicina il termine del ${v.termine}`;
+    default: return `Contratto ${v.contrattoGrenke} — ultimo promemoria, scelta entro il ${v.termine}`;
+  }
+}
+
 async function inviaSollecito(
   pratica: any,
   termine: TermineScelta,
   cfg: { tipo: string; template: string; numero: number },
-  template: HandlebarsTemplateDelegate,
+  template: TemplateSollecito,
 ): Promise<void> {
   const dataScadenza = new Date(pratica.data_scadenza);
 
@@ -407,6 +463,11 @@ async function inviaSollecito(
 
 
   const sconto = await variabiliSconto(pratica);
+  // Totale IVA inclusa del prezzo di acquisto: lo stesso conto al centesimo di
+  // importiRiacquisto (e della prima comunicazione).
+  const prezzoIvato = await ivaSuNetto(Number(pratica.pricing_riacquisto));
+  const ivaPercentuale = await configService.getNumero('pricing.iva_percentuale', 22);
+  const deadline = formatGiornoIt(termine.ultimoGiorno);
 
   const templateVars = {
     ...sconto,
@@ -425,16 +486,20 @@ async function inviaSollecito(
     beni_da_restituire: beniDaRestituire,
     monte_canoni: formatEur(Number(pratica.monte_canoni)),
     pricing_riacquisto: formatEur(Number(pratica.pricing_riacquisto)),
+    pricing_riacquisto_ivato: formatEur(prezzoIvato.importo_totale),
+    iva_percentuale: ivaPercentuale.toLocaleString('it-IT'),
     valore_gift_card: formatEur(Number(pratica.valore_gift_card)),
     valore_sconto_bronze: formatEur(Number(pratica.valore_gift_card)),
     link_area_cliente: linkAreaCliente,
     // Lo stesso giorno della comunicazione iniziale, letto dalla pratica.
-    deadline_decisione: formatGiornoIt(termine.ultimoGiorno),
+    deadline_decisione: deadline,
     link_opt_out: `${BACKEND_URL}/api/clienti/opt-out?token=${optOutToken}`,
   };
 
-  const html = template(templateVars);
-  const oggetto = `Promemoria: contratto n. ${pratica.contratto_grenke_id} in scadenza il ${formatDate(dataScadenza)}`;
+  const html = template.compila(templateVars);
+  const oggetto = oggettoSollecito(template.layout, cfg.numero, {
+    contrattoGrenke: pratica.contratto_grenke_id, termine: deadline, scadenza: formatDate(dataScadenza),
+  });
 
   const sendResult = await emailProviderPerAmbiente(pratica.ambiente).send(pratica.cliente.email, oggetto, html);
 

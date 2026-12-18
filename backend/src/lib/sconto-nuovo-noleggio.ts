@@ -13,7 +13,7 @@
  * e i blocchi condizionali nei template spariscono.
  */
 import * as configService from '../services/config.service.js';
-import { giorniAlLimiteSconto, prezzoRiacquisto } from '../services/pricing.service.js';
+import { giorniAlLimiteSconto, ivaSuNetto, prezzoRiacquisto } from '../services/pricing.service.js';
 import { linkNuovoNoleggioPerPratica } from '../services/onboarding-link.service.js';
 
 function formatEur(n: number): string {
@@ -29,9 +29,13 @@ function formatDate(d: Date): string {
 export interface VariabiliSconto {
   sconto_attivo: boolean;
   sconto_percentuale: number;
+  /** Vero se il prezzo agevolato e' davvero il listino meno la percentuale (non fermato al costo Grenke). */
+  sconto_percentuale_piena: boolean;
   sconto_data_limite: string;
   giorni_al_limite: number;
   prezzo_riacquisto_scontato: string;
+  /** Lo stesso prezzo agevolato IVA inclusa, calcolato come importiRiacquisto. */
+  prezzo_riacquisto_scontato_ivato: string;
   sconto_euro: string;
   link_nuovo_noleggio_sconto: string;
 }
@@ -50,18 +54,18 @@ export async function variabiliSconto(contratto: ContrattoPerSconto): Promise<Va
   const giorniAlLimite = limite ? giorniAlLimiteSconto(limite) : -1;
 
   // Mai sotto quello che paghiamo a Grenke: sarebbe una perdita, non uno sconto.
-  const netto = Math.max(
-    Math.round(prezzo.listino * (1 - percentuale / 100) * 100) / 100,
-    Number(contratto.pricing_grenke),
-  );
+  const ridotto = Math.round(prezzo.listino * (1 - percentuale / 100) * 100) / 100;
+  const netto = Math.max(ridotto, Number(contratto.pricing_grenke));
 
   return {
     sconto_attivo:
       flag && !prezzo.prezzo_concordato && !!link && !!limite && giorniAlLimite >= 0 && percentuale > 0,
     sconto_percentuale: percentuale,
+    sconto_percentuale_piena: netto === ridotto,
     sconto_data_limite: limite ? formatDate(limite) : '',
     giorni_al_limite: giorniAlLimite,
     prezzo_riacquisto_scontato: formatEur(netto),
+    prezzo_riacquisto_scontato_ivato: formatEur((await ivaSuNetto(netto)).importo_totale),
     sconto_euro: formatEur(Math.round((prezzo.listino - netto) * 100) / 100),
     link_nuovo_noleggio_sconto: link ?? '',
   };
